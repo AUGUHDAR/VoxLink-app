@@ -65,7 +65,50 @@ func (a *App) emitConnState(phase, status, address, detail string, nat map[strin
 		// 加入过程中的三行 NAT 文案（AttemptingJoinScreen.java:900-933 的等价出口）
 		payload["nat"] = nat
 	}
+	if prog := a.connProgressSnapshot(); prog != nil {
+		payload["progress"] = prog
+	}
 	a.emit("conn:state", payload)
+}
+
+// connProgressSnapshot App 侧取进度快照：engine 尚未创建（Init 之前）时返回 nil。
+func (a *App) connProgressSnapshot() map[string]any {
+	if a.engine == nil {
+		return nil
+	}
+	return a.engine.connProgressSnapshot()
+}
+
+// connProgressSnapshot 连接进度的结构化快照（nil = 没有在途连接）。
+//
+// 为什么要有它：前端此前只知道 phase+秒数，玩家看到"P2P 打洞 已用时 43s"
+// 完全无法判断是在正常推进还是卡死——这正是准则里的「降低不确定感」。
+// 这里把引擎内部本来就有、却没出口的几个量暴露出来：
+//   - round      ：持续重试轮次（涨 = 还在推进；不动 = 卡在某一轮）
+//   - predOff    ：端口预测失效累计次数（高 = 对方 NAT 严，打洞本来就难）
+//   - relayTried ：已经试过的中继通道，按尝试顺序
+//   - autoRelay  ：是否已进入自动中继编排
+//
+// 只读几个 int/bool/小切片，不上锁跑重活。
+func (e *connEngine) connProgressSnapshot() map[string]any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sess == nil {
+		return nil
+	}
+	tried := make([]string, 0, 2)
+	if e.autoRelayTurnAttempted {
+		tried = append(tried, "turn")
+	}
+	if e.autoRelayPlayerAttempted {
+		tried = append(tried, "player")
+	}
+	return map[string]any{
+		"round":      e.retryRound,
+		"predOff":    e.predictionOffCount,
+		"relayTried": tried,
+		"autoRelay":  e.autoRelayMode,
+	}
 }
 
 // notifyState 引擎侧状态推送：会话已解绑时静默（避免离开房间后还推失败态给前端）。
@@ -166,17 +209,25 @@ type connEngine struct {
 	relayBgProbeCancel       context.CancelFunc // relayBgProbeTask（中继后 10 分钟后台直连探测）
 	autoRelayTurnAttempted   bool
 	autoRelayTurnUnhealthy   bool
-	autoRelayPlayerAttempted bool
-	autoRelayMode            bool   // 自动尝试进行中：中继失败走换道/回打洞而非失败屏
-	autoRelayArmedRound      int    // 触发时的持续重试轮（初值 -1，见 stopAutoRelayAll）
-	carrierSwapFrom          string // 旧道形态 "turn"/"player"，换道成功后据此拆旧
-	punchUiStartMs           int64  // 打洞计时基准：首周期只设一次，轮次/ICE 重置都不清（CM:322,6592）
-	turnSessionEpoch         int64  // TURN 会话纪元（F7 异步写回屏障）
+	// autoRelayTurnUnhealthyAtMs TURN 判死时刻：判死只冷却 60s（模组 F2 的
+	// autoRelayTurnUnhealthyAtMs），到期允许自动中继再试 TURN，不判整个会话死刑。
+	autoRelayTurnUnhealthyAtMs int64
+	autoRelayPlayerAttempted   bool
+	autoRelayMode              bool   // 自动尝试进行中：中继失败走换道/回打洞而非失败屏
+	autoRelayArmedRound        int    // 触发时的持续重试轮（初值 -1，见 stopAutoRelayAll）
+	carrierSwapFrom            string // 旧道形态 "turn"/"player"，换道成功后据此拆旧
+	punchUiStartMs             int64  // 打洞计时基准：首周期只设一次，轮次/ICE 重置都不清（CM:322,6592）
+	turnSessionEpoch           int64  // TURN 会话纪元（F7 异步写回屏障）
 
 	// 玩家中继候选池（relay_pool.go）
 	poolCancel  context.CancelFunc
 	poolMapped  *stunMappedAddr
 	poolNatType string
+
+	// 玩家中继 v3 跨房全局池（relay_global.go）
+	relayLegs        map[string]*rudpConn // "xrelay-<clientId>" 专用腿 / "xmux-<peer>" 候选者侧 host 腿
+	relayGlobalSess  *session             // 本次全局派发所属会话（防串会话）
+	relayGlobalUntil int64                // 全局批失败预算到期时刻（0=无在途）
 
 	// TCP SimOpen（tcp_punch.go）
 	tcpPunchInFlight bool
@@ -445,9 +496,23 @@ func (e *connEngine) teardown() {
 	e.hTcpPairs = nil
 	e.tcpPunchers = nil
 	e.hRelayDispatched = nil
+	// v3 跨房专用腿：会话收尾必须一并关掉，否则跨房传输永久挂账（对端会看到僵尸 peer）
+	v3Legs := make([]*rudpConn, 0, len(e.relayLegs))
+	for k, rc := range e.relayLegs {
+		if rc != nil {
+			v3Legs = append(v3Legs, rc)
+		}
+		delete(e.relayLegs, k)
+	}
+	e.relayGlobalSess = nil
+	e.relayGlobalUntil = 0
 	resetRelayCandidates(e) // 退房清账：批次计时器/current/90s 总闸一起归零（CM:13486 clearRelayTracking）
-	clearLocalIPCache()    // CM:4345 连接级重置作废本地 IP 候选缓存
+	clearLocalIPCache()     // CM:4345 连接级重置作废本地 IP 候选缓存
 	e.mu.Unlock()
+
+	for _, rc := range v3Legs {
+		_ = rc.Close()
+	}
 
 	// 定时器/热备在锁外收尾（goroutine 只靠这些闭包停，漏关就是常驻泄漏）
 	if bgStop != nil {
@@ -641,7 +706,7 @@ func (e *connEngine) onSignal(typ, from string, data map[string]any) {
 		}
 	case "relay_declined":
 		if !e.roleIsHost() {
-			e.guestRelayFail(e.relayAttemptCur(), "房主或中继者拒绝了中继请求")
+			e.guestOnRelayDeclined()
 		}
 	case "relay_setup":
 		if !e.roleIsHost() {
@@ -1695,6 +1760,7 @@ func (e *connEngine) guestPunchFlow(gen int, offer map[string]any, from string) 
 				e.predictionOffCount++
 				n := e.predictionOffCount
 				e.mu.Unlock()
+				e.notifyState(phaseP2P, statusTrying, "", "")
 				if n == predictionOffCap {
 					e.app.netLog("warn", "PREDICTION_OFF 累计达 50，本轮会话直连预测打洞将停用")
 				}
@@ -1714,6 +1780,7 @@ func (e *connEngine) guestPunchFlow(gen int, offer map[string]any, from string) 
 			e.retryRound++
 			rr := e.retryRound
 			e.mu.Unlock()
+			e.notifyState(phaseP2P, statusTrying, "", "")
 			profile = escalateProfileForRound(profile, rr)
 			punchProfileSwitch(profile, "continuous_retry_round")
 			e.app.netLog("info", "打洞周期耗尽，进入持续重试第 "+strconv.Itoa(rr)+" 轮（档位 "+profile.name+"）")

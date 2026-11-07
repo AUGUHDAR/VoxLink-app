@@ -134,6 +134,11 @@ func (e *connEngine) registerRelayPeer() bool {
 		"relayEnabled": e.app.relayEnabled(),
 		"token":        token,
 	}
+	// v3 全局候选池：上报能力标记，服务端按此过滤（无 relayMuxV1 的旧 peer 不派发，
+	// 免得接了也走不了 mux 数据面）。旧服务端忽略该字段，向后兼容。
+	if selfSupportsCap(relayMuxCapability) {
+		body["caps"] = relayMuxCapability
+	}
 	err := e.app.api.post(e.app.baseURL(), "/relay/register", body, nil)
 	if err != nil {
 		// 候选池注册失败不影响本端联机，只影响"别人能不能借我中继"——留痕但不升级为错误。

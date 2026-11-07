@@ -266,6 +266,11 @@ func (a *App) TicketDetail(id string) string {
 	if err := a.api.get(a.baseURL(), "/ticket/detail", q, &data); err != nil {
 		return wrapCallErr(err)
 	}
+	// 读完必须回报服务端已读：只清本地的话，下一次 TicketPoll 会把 hasUnread 拉回 true，
+	// 红点/启动提示卡就无限重弹（玩家打开看过也没用）。
+	_ = a.api.post(a.baseURL(), "/ticket/viewed", map[string]any{
+		"id": id, "secret": a.secretOf(id),
+	}, nil)
 	ticketMu.Lock()
 	_ = patchTicketLocked(a.ticketStorePath(), id, func(t *localTicket) {
 		t.HasUnread = false

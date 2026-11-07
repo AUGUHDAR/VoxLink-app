@@ -14,6 +14,12 @@
   --text-faint: #8a99a4;
   --accent: #3b6fd9;
   --accent-hover: #2f5bb8;
+  /* 主按钮底色（浅色下与 --accent 同值；深色下必须更深才有足够对比度） */
+  --accent-btn: #3b6fd9;
+  --accent-btn-hover: #2f5bb8;
+  /* accent 当"前景文字/图标色"时用的深档：裸 --accent 压在 --accent-weak 上
+     实测只有 4.23:1，差一点点到 4.5 门槛（小字号也要够）。按钮底色仍用 --accent-btn。 */
+  --accent-ink: #2a57b8;
   --accent-weak: #eef3fc;
   --accent-text: #ffffff;
   --success: #16a34a;
@@ -21,6 +27,9 @@
   --warning: #d97706;
   --warning-weak: #fffbeb;
   --danger: #dc2626;
+  /* danger 当"前景文字"用时取更深的档：--danger 压在 --danger-weak 上只有 4.41:1，
+     差一点点到 4.5 门槛（同 --accent-ink 的思路）。 */
+  --danger-ink: #b5161f;
   --danger-weak: #fef2f2;
   --danger-text: #ffffff;
   --border: #dbe4ea;
@@ -55,10 +64,16 @@ html[data-theme="dark"] {
   --bg-elev: #16212a;
   --bg-hover: #1f2d38;
   --text: #e8eff3;
-  --text-muted: #9db0bc;
-  --text-faint: #647a88;
+  --text-muted: #a8bcc8;
+  --text-faint: #7d94a2;
   --accent: #6b9bff;
   --accent-hover: #85aeff;
+  /* 深色主题的主按钮专用底：原 --accent(#6b9bff)+白字实测仅 2.71:1，
+     低于 4.5 门槛，加入/创建/保存这类主操作全都读不清。改深蓝底、hover 提亮。 */
+  --accent-btn: #2f5bb8;
+  --accent-btn-hover: #3b6fd9;
+  /* 深色下浅蓝本身对比度足够，沿用 --accent */
+  --accent-ink: #6b9bff;
   --accent-weak: #1c2740;
   --accent-text: #ffffff;
   --success: #4ade80;
@@ -66,6 +81,8 @@ html[data-theme="dark"] {
   --warning: #fbbf24;
   --warning-weak: #2a2410;
   --danger: #f87171;
+  /* 深色下浅红对比度足够，沿用 --danger */
+  --danger-ink: #f87171;
   --danger-weak: #2a1a1d;
   --danger-text: #ffffff;
   --border: #243642;
@@ -155,7 +172,7 @@ html[data-theme="dark"] .brand-logo {
   padding: 3px;
 }
 .brand-name { font-weight: 700; font-size: 17px; letter-spacing: 0.4px; }
-.brand-sub { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+.brand-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
 
 .nav { display: flex; flex-direction: column; gap: var(--sp-1); flex: 1; }
 
@@ -167,7 +184,9 @@ html[data-theme="dark"] .brand-logo {
   border: none;
   border-radius: var(--radius-sm);
   background: var(--ghost);
-  color: var(--text-muted);
+  /* 导航是每次操作必经入口：深色主题下 --text-muted 实测仅 2.65~3.5:1，
+     读起来发虚。用正文色，选中态仍靠底色 + accent 拉开层级。 */
+  color: var(--text);
   font-size: 14px;
   font-weight: 500;
   font-family: inherit;
@@ -179,7 +198,7 @@ html[data-theme="dark"] .brand-logo {
 .nav-item:hover { background: var(--bg-hover); color: var(--text); }
 .nav-item.active {
   background: var(--accent-weak);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 .nav-ico { display: inline-flex; width: 18px; height: 18px; flex: none; }
@@ -250,7 +269,8 @@ html[data-theme="dark"] .brand-logo {
   margin-top: var(--sp-6);
   padding-top: var(--sp-4);
   border-top: 1px dashed var(--border);
-  color: var(--text-faint);
+  /* 公网 IP 是玩家排查联机问题的第一条线索，不是装饰文字 → 用 muted 保证可读 */
+  color: var(--text-muted);
   font-size: 12px;
   text-align: center;
 }
@@ -264,6 +284,17 @@ html[data-theme="dark"] .brand-logo {
   padding: var(--sp-5);
   transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
+/* 纵向堆叠的卡片之间必须有间距。
+   实测（设置页 / 工单详情页）：`.card + .card` 的间隙是 0px，两张卡的边框和阴影
+   直接贴在一起，看起来像一张带内部分割线的怪卡——UX 准则「板块之间最好留出间距」
+   + 「同级相邻元素最好有分隔」。这里给"块级兄弟卡片"统一加间距；
+   栅格容器（.room-grid / .links-grid / .settings-cards）里的卡片由 gap 负责，故排除。 */
+.card + .card { margin-top: var(--sp-4); }
+.room-grid > .card + .card,
+.links-grid > .card + .card,
+.settings-cards > .card + .card,
+.room-col-main > .card + .card,
+.room-col-side > .card + .card { margin-top: 0; }
 .card-hoverable:hover {
   transform: translateY(-3px);
   box-shadow: var(--shadow-sm), var(--shadow);
@@ -278,7 +309,7 @@ html[data-theme="dark"] .brand-logo {
 .card-title { font-size: 15px; font-weight: 600; }
 .card-count {
   margin-left: auto;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -301,12 +332,27 @@ html[data-theme="dark"] .brand-logo {
 .btn:active { transform: scale(0.97); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
+/* 键盘焦点环：此前全站只有 input/select 有 focus 样式，按钮/chip/导航用键盘 Tab
+   时完全看不到焦点在哪（准则"焦点可见"）。统一在这里补，避免每个组件各写一套。 */
+.btn:focus-visible,
+.chip:focus-visible,
+.nav-item:focus-visible,
+.code-chip:focus-visible,
+.room-pill:focus-visible,
+.card-hoverable:focus-visible,
+.ticket-item:focus-visible,
+.ticket-msg-retract:focus-visible,
+.collapsible:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .btn-primary {
-  background: var(--accent);
+  background: var(--accent-btn);
   color: var(--accent-text);
   box-shadow: var(--shadow-sm);
 }
-.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-primary:hover:not(:disabled) { background: var(--accent-btn-hover); }
 
 .btn-ghost {
   background: var(--bg-elev);
@@ -317,7 +363,7 @@ html[data-theme="dark"] .brand-logo {
 
 .btn-danger {
   background: var(--danger-weak);
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--border);
 }
 .btn-danger:hover:not(:disabled) { filter: brightness(0.97); }
@@ -332,35 +378,129 @@ html[data-theme="dark"] .brand-logo {
 .btn-block { width: 100%; }
 
 /* ============ 表单 ============ */
-/* 设置页两张卡（偏好 + 实例管理）并排看更顺眼，也免得右边空一片：
-   窄窗口自动退成一列，宽窗口各占一半。 */
+/* 设置页卡片：窄窗口退成一列，宽窗口并排（由 JS 决定是否外包 .settings-cards）。
+   注意这里不加 margin-bottom —— 一列堆叠时的上下间距统一由上方 `.card + .card` 负责，
+   两套间距规则同时生效会叠成双倍空隙。 */
 .page-settings .form-card { max-width: none; }
 .settings-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: var(--sp-4); align-items: start; }
-.settings-cards .form-card { margin-bottom: 0; }
+.settings-cards > .form-card + .form-card { margin-top: 0; }
 
 /* 大厅的版本筛选是输入框：不给宽度会吃掉整行（.input 默认 100%），和分类下拉挤不成一行 */
 #lobby-version { flex: 0 0 160px; width: 160px; }
 
-/* MC 实例管理：默认折叠成一行，点行头展开编辑 */
-.msi-item { border-top: 1px solid var(--border); padding-top: var(--sp-3); }
-.msi-head { cursor: pointer; align-items: center; gap: var(--sp-3); }
-.msi-caret { width: 0; height: 0; border-left: 5px solid var(--text-faint); border-top: 4px solid transparent; border-bottom: 4px solid transparent; flex: 0 0 auto; transition: transform .12s ease; }
-.msi-item.open .msi-caret { transform: rotate(90deg); }
-/* RTL（ar_sa）下三角要朝左，展开时仍朝下；主站同样按 [dir="rtl"] 逐处镜像方向性图标 */
-[dir="rtl"] .msi-caret { transform: scaleX(-1); }
-[dir="rtl"] .msi-item.open .msi-caret { transform: scaleX(-1) rotate(-90deg); }
-.msi-fields { display: none; padding-top: var(--sp-3); }
-.msi-item.open .msi-fields { display: block; }
-.msi-acts { margin-left: auto; display: flex; gap: var(--sp-2); flex: 0 0 auto; }
+/* ============ MC 实例管理 ============ */
+/* 每个实例一张卡，全部展开：名字 + mods 目录 + 加载器/版本徽章一屏可见，
+   要改哪个点那个卡上的「编辑」。不再折叠——折叠藏起来的恰恰是区分实例最关键的
+   mods 目录（准则：降低理解成本 / 降低记忆成本）。 */
+/* 列表与上方说明文字之间必须有间距：.form-hint 只有 margin-top、没有下边距，
+   实测说明底部到首卡顶部是 0px，两段内容直接贴在一起（准则：
+   板块之间最好留出间距）。 */
+#set-msi-list { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); }
+#set-msi-list:empty { margin-top: 0; }
+
+.msi-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-3) var(--sp-4);
+  transition: border-color 0.15s, background 0.15s;
+}
+.msi-card:hover { background: var(--bg-hover); }
+/* 当前实例：整卡换底色 + 左侧色条 + 徽章，三套信号同时表达状态（准则：
+   状态最好用成套的视觉语言表达，别只靠一条线） */
+.msi-card-active {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.msi-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+/* 单选圆点：当前实例唯一，切换是明确的一次动作 */
+.msi-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  cursor: pointer;
+  /* 可点区域 32×32：视觉圆点 18px，但热区撑到 32px（准则：可点区域 ≥32px）。
+     原先是 18×18，鼠标稍偏一点就点不中。 */
+  width: 32px; height: 32px;
+  margin: -7px 0 -7px -7px; /* 负外边距抵掉扩大的部分，不破坏卡片行高 */
+  border-radius: 50%;
+}
+.msi-pick input {
+  position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer;
+}
+.msi-pick-dot {
+  width: 18px; height: 18px; border-radius: 50%;
+  border: 2px solid var(--border);
+  background: var(--bg-elev);
+  transition: border-color 0.15s, background 0.15s;
+  flex: none;
+  pointer-events: none;
+}
+.msi-pick:hover .msi-pick-dot { border-color: var(--accent); }
+.msi-pick input:checked + .msi-pick-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--bg-elev);
+}
+.msi-pick input:focus-visible + .msi-pick-dot {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.msi-card-id { flex: 1 1 auto; min-width: 0; }
+.msi-card-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* mods 目录是识别实例的关键信息：常显 + 等宽字体 + 悬停出完整路径 */
+.msi-card-path {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+}
+.msi-card-badges { display: flex; gap: var(--sp-1); flex: none; flex-wrap: wrap; }
+.msi-card-acts { display: flex; gap: var(--sp-2); flex: none; }
+
+/* 新建/编辑表单：与列表之间用分隔线断开，避免"刚加完又在列表里"的混乱 */
+.msi-editor {
+  margin-top: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.msi-editor-head { margin-bottom: var(--sp-3); }
+.msi-editor-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.msi-toolbar { margin-top: var(--sp-4); }
+
 .msi-dir { display: flex; gap: var(--sp-2); align-items: stretch; }
 .msi-dir .input { flex: 1 1 auto; min-width: 0; }
 .msi-dir .btn { flex: 0 0 auto; }
+
 .field { margin-bottom: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-2); }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
 /* 建房页"新建实例"里那两个按钮：跟同一行的输入框底部对齐，别顶在格子上 */
 .ms-actions { flex-direction: row; align-items: flex-end; justify-content: flex-end; gap: var(--sp-2); }
 .field-label { font-size: 13px; font-weight: 600; color: var(--text-muted); }
-.field-sub { font-size: 12px; color: var(--text-faint); margin-top: 2px; }
+.field-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
 
 .input, .select {
   width: 100%;
@@ -419,10 +559,10 @@ html[data-theme="dark"] .brand-logo {
 .switch input:checked + .slider::before { transform: translateX(18px); }
 .switch input:disabled + .slider { opacity: 0.5; cursor: not-allowed; }
 
-.form-hint { font-size: 12px; color: var(--text-faint); margin-top: var(--sp-2); }
+.form-hint { font-size: 12px; color: var(--text-muted); margin-top: var(--sp-2); }
 .form-hint-ok { color: var(--success); }
-.form-hint-neutral { color: var(--text-faint); }
-.form-hint-error { color: var(--danger); }
+.form-hint-neutral { color: var(--text-muted); }
+.form-hint-error { color: var(--danger-ink); }
 .form-error {
   background: var(--danger-weak);
   color: var(--danger);
@@ -530,7 +670,12 @@ html[data-theme="dark"] .brand-logo {
 
 .chip-group { display: flex; gap: var(--sp-1); }
 .chip {
-  padding: calc(var(--sp-1) + 2px) var(--sp-3);
+  /* 与同一行的 search-box / select 等高（37px）：原先 30px 会与旁边控件上下错位，
+     视觉上像没对齐的两套控件；同时 30px 也低于"可点区域 ≥32px"的下限。 */
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 var(--sp-3);
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--ghost);
@@ -545,13 +690,18 @@ html[data-theme="dark"] .brand-logo {
 .chip.active {
   background: var(--accent-weak);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* ============ 房间卡片网格 ============ */
+/* minmax 下限取 270 而不是 300：侧边栏在 860px 收起（224→68px），
+   内容是 w-288（宽窗）或 w-104（窄窗）。下限 300 时 861~900px 这段
+   内容只有 573~612px，凑不出两列 → 掉成 1 列；而继续缩到 860 以下
+   侧边栏一收，2 列又回来了——窗口越窄反而更宽敞，是明显的响应式死区。
+   270 让 861px 起就能稳定两列，全区间单调。 */
 .room-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
   gap: var(--sp-4);
 }
 
@@ -560,15 +710,22 @@ html[data-theme="dark"] .brand-logo {
 .room-name {
   font-size: 15px;
   font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
+  flex: 1;
 }
-.room-name .ico { color: var(--text-faint); }
+/* 名字本体承担省略号：省略号只能作用在"自身有 overflow 的块"上，
+   设在 flex 容器上对匿名文本节点无效（长房名会被硬切）。 */
+.room-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.room-name .ico { color: var(--text-faint); flex: none; }
+.room-name .pill { flex: none; }
 
 .code-chip {
   display: inline-flex;
@@ -579,7 +736,7 @@ html[data-theme="dark"] .brand-logo {
   border: none;
   border-radius: 8px;
   background: var(--accent-weak);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 700;
@@ -605,7 +762,7 @@ html[data-theme="dark"] .brand-logo {
   color: var(--text-muted);
   white-space: nowrap;
 }
-.pill-accent { background: var(--accent-weak); color: var(--accent); }
+.pill-accent { background: var(--accent-weak); color: var(--accent-ink); }
 .pill-success { background: var(--success-weak); color: var(--success); }
 .pill-warning { background: var(--warning-weak); color: var(--warning); }
 .pill-danger { background: var(--danger-weak); color: var(--danger); }
@@ -650,7 +807,7 @@ html[data-theme="dark"] .brand-logo {
   font-weight: 600;
 }
 .room-players-mini .ico { color: var(--text-faint); width: 14px; height: 14px; }
-.room-region { color: var(--text-faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-region { color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 骨架屏 */
 .skel-card { padding: var(--sp-4) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); }
@@ -698,9 +855,17 @@ html[data-theme="dark"] .brand-logo {
 /* 空状态 */
 .empty { text-align: center; padding: var(--sp-8) var(--sp-4); }
 .empty-sm { padding: var(--sp-5) var(--sp-3); }
-.empty-ico { font-size: 40px; margin-bottom: var(--sp-3); color: var(--text-faint); }
-.empty-title { font-size: 15px; font-weight: 600; color: var(--text-muted); }
-.empty-desc { font-size: 13px; color: var(--text-faint); margin-top: var(--sp-1); }
+.empty-ico { font-size: 40px; margin-bottom: var(--sp-3); color: var(--text-muted); }
+.empty-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.empty-desc { font-size: 13px; color: var(--text-muted); margin-top: var(--sp-1); }
+/* 空态入口按钮：与说明文字拉开距离，两个按钮等宽 */
+.empty-actions {
+  display: flex;
+  justify-content: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-5);
+  flex-wrap: wrap;
+}
 
 /* ============ 加入房间 ============ */
 .join-card { max-width: 480px; }
@@ -1003,7 +1168,8 @@ html[data-theme="dark"] .brand-logo {
 .link-url {
   font-family: var(--mono);
   font-size: 11px;
-  color: var(--text-faint);
+  /* 玩家要靠这行地址判断"点开的到底是不是我要的那个站"，不能淡到看不清 */
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1015,10 +1181,14 @@ html[data-theme="dark"] .brand-logo {
 /* ============ Toast ============ */
 .toast-box {
   position: fixed;
-  top: var(--sp-5);
+  /* 顶部只让出很窄一条，真正落点在内容区右下：
+     右上角正是各页「刷新 / 关闭房间」这类按钮的位置，toast 弹在那里会直接
+     盖住主操作（房间页实测遮住「关闭房间」）。右下角没有常驻控件，
+     且视线上不打断阅读（准则「打断要分级：普通成功提示用 toast」）。 */
+  bottom: var(--sp-5);
   right: var(--sp-5);
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   gap: var(--sp-2);
   z-index: 999;
   pointer-events: none;
@@ -1053,13 +1223,21 @@ html[data-theme="dark"] .brand-logo {
 .toast-error::before { background: var(--danger); }
 .toast-warn::before { background: var(--warning); }
 
+/* 右下角落点：从下方滑入/滑出（原先右上角的横向滑动在这里方向不对） */
 @keyframes toast-in {
-  from { opacity: 0; transform: translateX(24px); }
+  from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: none; }
 }
 @keyframes toast-out {
   from { opacity: 1; }
-  to { opacity: 0; transform: translateX(24px); }
+  to { opacity: 0; transform: translateY(8px); }
+}
+/* 尊重系统"减少动态效果"：动画是无信息量的装饰，关掉不影响可用性 */
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation: none; }
+  .toast.out { animation: none; opacity: 0; }
+  .page.active { animation: none; }
+  .heartbeat-dot::after { animation: none; }
 }
 
 /* ============ 响应式 ============ */
@@ -1139,3 +1317,221 @@ textarea.input { resize: vertical; min-height: 88px; line-height: 1.6; }
 .ticket-msg-retract:disabled { opacity: .5; cursor: default; text-decoration: none; }
 .ticket-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--sp-2); }
 .ticket-files .chip { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ============================================================
+ * 浮层弹窗（实例编辑 / 更新提示共用）
+ * 背景：半透明压暗 + 毛玻璃，弹窗居中，点击遮罩关闭
+ * ============================================================ */
+.vl-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: rgba(20, 22, 26, 0.45);
+  backdrop-filter: blur(10px) saturate(120%);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
+  animation: vl-mask-in 0.18s ease;
+}
+.vl-modal-mask.hidden { display: none; }
+
+@keyframes vl-mask-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes vl-modal-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.vl-modal {
+  width: 100%;
+  max-width: 520px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  animation: vl-modal-in 0.2s ease;
+}
+.vl-modal-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.vl-modal-title { font-size: 15px; font-weight: 700; color: var(--text); flex: 1 1 auto; }
+.vl-modal-close {
+  background: none; border: none; cursor: pointer; padding: 4px 6px;
+  font-size: 18px; line-height: 1; color: var(--text-muted); border-radius: var(--radius-sm);
+}
+.vl-modal-close:hover { background: var(--bg-hover, rgba(0,0,0,.05)); color: var(--text); }
+.vl-modal-body {
+  padding: var(--sp-4);
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+.vl-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+/* 弹窗里的表单不再自带外框（浮窗本身就是容器） */
+.msi-editor.in-modal {
+  margin-top: 0; padding: 0; border: none; background: transparent;
+}
+
+/* ---------- 更新提示弹窗 ---------- */
+.upd-row { display: flex; align-items: baseline; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.upd-label { font-size: 12px; color: var(--text-muted); min-width: 56px; }
+.upd-ver { font-size: 14px; font-weight: 700; color: var(--text); }
+.upd-arrow { color: var(--text-muted); }
+.upd-new { color: var(--accent); }
+.upd-notes {
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft, rgba(0, 0, 0, 0.03));
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.upd-src { font-size: 12px; color: var(--text-muted); margin-top: var(--sp-2); }
+.upd-progress { margin-top: var(--sp-3); }
+.upd-progress-bar {
+  height: 6px; border-radius: 3px; background: var(--border); overflow: hidden;
+}
+.upd-progress-fill {
+  height: 100%; width: 0%; background: var(--accent); transition: width 0.2s ease;
+}
+.upd-progress-text { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
+/* 设置页：更新检查那一行 */
+.set-update-row { display: flex; align-items: center; gap: var(--sp-3); }
+.set-update-row .btn { flex: 0 0 auto; }
+.set-update-status { font-size: 13px; color: var(--text-muted); flex: 1 1 auto; }
+
+/* 实例目录：拖入高亮 + 自动识别提示 */
+.msi-dir { position: relative; }
+.msi-dir .input.drop-hot {
+  border-color: var(--accent);
+  background: var(--accent-weak, rgba(59, 111, 217, 0.08));
+  box-shadow: 0 0 0 3px var(--accent-weak, rgba(59, 111, 217, 0.15));
+}
+.msi-infer-tip {
+  margin-top: var(--sp-2);
+  padding: 6px var(--sp-3);
+  border-radius: var(--radius-sm);
+  background: var(--success-weak, rgba(46, 160, 67, 0.1));
+  color: var(--success, #2ea043);
+  font-size: 12.5px;
+}
+.msi-infer-tip.hidden { display: none; }
+
+/* 弹窗整体作为拖放目标：拖入时整窗高亮，明确"拖到哪都算" */
+.vl-modal[data-drop-target] { position: relative; }
+.vl-drop-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-weak, rgba(59, 111, 217, 0.08));
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.vl-modal.dragging .vl-drop-veil { display: flex; }
+
+/* 弹窗底部：错误提示 + 按钮，两者同属底栏区域 */
+.vl-modal-footcol {
+  border-top: 1px solid var(--border);
+  padding: 0 var(--sp-4) var(--sp-3);
+}
+.vl-modal-footcol .form-error { margin: var(--sp-3) 0 0; }
+.vl-modal-footcol .vl-modal-foot { border-top: none; padding: var(--sp-3) 0 0; }
+
+/* 进阶选项折叠区：默认收起，需要时展开 */
+.adv-section { margin: 0; }
+.adv-summary {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  cursor: pointer;
+  list-style: none;
+  padding: var(--sp-1) 0;
+  user-select: none;
+}
+.adv-summary::-webkit-details-marker { display: none; }
+.adv-summary::before {
+  content: "";
+  width: 0; height: 0;
+  border-left: 5px solid var(--text-muted);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform 0.15s ease;
+  flex: 0 0 auto;
+  align-self: center;
+}
+.adv-section[open] .adv-summary::before { transform: rotate(90deg); }
+.adv-summary-hint {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.adv-body { padding-top: var(--sp-4); }
+
+/* mods 目录输入框：路径长，给足宽度；浏览按钮不挤压输入 */
+.msi-dir .input { min-width: 0; }
+.msi-dir .btn { white-space: nowrap; }
+
+/* 工单回复提示卡：右下角浮出，不挡主要操作区 */
+.ticket-notice {
+  position: fixed;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 950;
+  width: 340px;
+  max-width: calc(100vw - var(--sp-4) * 2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  animation: ticket-notice-in 0.22s ease;
+}
+.ticket-notice.hidden { display: none; }
+@keyframes ticket-notice-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.ticket-notice-body { display: flex; gap: var(--sp-3); align-items: flex-start; }
+.ticket-notice-icon {
+  flex: 0 0 auto;
+  width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm);
+  background: var(--accent-weak, rgba(59, 111, 217, 0.1));
+  color: var(--accent);
+}
+.ticket-notice-text { flex: 1 1 auto; min-width: 0; }
+.ticket-notice-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.ticket-notice-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; }
+.ticket-notice-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+.ticket-notice-count { font-size: 12px; color: var(--text-muted); margin-left: 4px; }

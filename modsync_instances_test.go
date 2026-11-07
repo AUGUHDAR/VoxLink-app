@@ -16,6 +16,11 @@ import (
 
 func newModSyncSettingsApp(t *testing.T) *App {
 	t.Helper()
+	// 关掉默认实例自动探测：这套用例验证的是"设置读写"本身，
+	// 不能让本机装的 Minecraft 影响 configured 的判定（否则跑在什么机器上结果就不同）。
+	prev := disableDefaultInstanceDetect
+	disableDefaultInstanceDetect = true
+	t.Cleanup(func() { disableDefaultInstanceDetect = prev })
 	a := NewApp()
 	a.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 	return a

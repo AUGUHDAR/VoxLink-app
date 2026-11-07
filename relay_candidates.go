@@ -382,6 +382,8 @@ func (e *connEngine) relayEndManualRelay() {
 	}
 	m.batch = nil
 	m.current = ""
+	// v3：全局派发的 8s 失败预算一并撤销（成桥成功即由 relay_accept 走到这里）
+	e.relayGlobalUntil = 0
 	e.mu.Unlock()
 }
 
@@ -421,24 +423,33 @@ func (e *connEngine) relayFailoverOnDisconnect(sess *session, retry func()) {
 //     取 relayPeerID(state)，CM:10743，app 侧 relay_pool.go:31 relayPeerID()）；
 //  5. relayArmBatchTimeout 挂 8s 后递归回本函数（CM:10789 的 tryRelay 递归）。
 //
+// 返回值 started=false 表示本房没有可用候选、也没开批（调用方转全局大厅池，v3）；
+// 90s 总时限已到则照旧终结在 failed_timeout，同样回 false。
+//
 // 调用前置门（保持模组原样、不在本函数里代判）：
 //   - relayEnabled（CM:10520 入口门、CM:11144 relay_notify 侧门、CM:13185 中继节点侧门）；
 //   - 无在池中继者（CM:10528-10530 去重，读 relayCurrentPeer()）。
-func (e *connEngine) relayDispatchOnce(sess *session, targetID, targetIP string, targetPort int, sendBatch func(cands []*hostPeer, index, size int)) {
+func (e *connEngine) relayDispatchOnce(sess *session, targetID, targetIP string, targetPort int, sendBatch func(cands []*hostPeer, index, size int)) bool {
 	if e.relayDeadlineExpired() {
 		// CM:10515-10516：notifyRelayFailed 由集成方在此补（host 侧即 relay_declined 兜底），
 		// 终判走 failed_timeout 分桶。
 		e.relayFailOrAuto(keyRelayFailedTimeout, "中继总超时（90s）")
-		return
+		return false
 	}
 	cands := e.pickRelayCandidates(targetID)
 	if len(cands) == 0 {
-		e.relayFailOrAuto(keyRelayNoCandidates, "房内没有可用的锥型中继节点") // CM:10627
-		return
+		// 空候选不在这里终结：v3 要转全局大厅池（模组 dispatchGlobalRelay）。
+		// 房内黑名单已在 pickRelayCandidates 内部清空（CM:10623）。
+		e.app.netLog("info", "房内无可用中继候选，转全局大厅候选池")
+		return false
 	}
 	index, size := e.relayBatchBegin(cands)
 	sendBatch(cands, index, size)
 	e.relayArmBatchTimeout(sess, func() {
-		e.relayDispatchOnce(sess, targetID, targetIP, targetPort, sendBatch) // CM:10789 递归
+		// 递归下一批：批超时说明这批全失败，仍走房内→全局的同一优先级
+		if !e.relayDispatchOnce(sess, targetID, targetIP, targetPort, sendBatch) {
+			e.dispatchGlobalRelay(sess, targetID, targetIP, targetPort)
+		}
 	})
+	return true
 }

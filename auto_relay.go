@@ -142,13 +142,11 @@ func (e *connEngine) autoRelayTickOnce(sess *session) {
 		e.mu.Unlock()
 		return
 	}
-	// G4 零收包硬前提：收过对端任何一个包说明直连还有戏
-	if e.punchRecvEver {
-		e.mu.Unlock()
-		return
-	}
-	// G5 三档证据，任一命中即触发
-	tierA := e.deadNatComboLocked() && punchMs >= autoRelayTierAMS
+	// G5 三档证据，任一命中即触发。
+	// 零收包只作早档(tierA)前提（模组 RelayOrchestrator:1781-1786 同款）：半开场景
+	// （收过控制包但 MC 建连无望）此前被 G4 一票否决，玩家无限空转打洞。
+	recvEver := e.punchRecvEver
+	tierA := !recvEver && e.deadNatComboLocked() && punchMs >= autoRelayTierAMS
 	tierB := (e.predictionOffCount >= autoRelayTierBPredOff || e.samePublicIpAsHostLocked()) && punchMs >= autoRelayTierBMS
 	tierC := punchMs >= autoRelayTierCMS
 	if !(tierA || tierB || tierC) {
@@ -161,10 +159,20 @@ func (e *connEngine) autoRelayTickOnce(sess *session) {
 		e.autoRelayTurnAttempted = false
 		e.autoRelayPlayerAttempted = false
 	}
+	if e.autoRelayTurnAttempted && e.autoRelayTurnUnhealthy && !e.turnUnhealthyActiveLocked() {
+		e.autoRelayTurnAttempted = false
+		e.autoRelayTurnUnhealthy = false
+	}
+	turnNext := !e.turnUnhealthyActiveLocked() && !e.autoRelayTurnAttempted
+	if !turnNext && e.autoRelayPlayerAttempted {
+		e.mu.Unlock()
+		return
+	}
 	detail := "[AutoRelay] evidence tier hit (punchMs=" + strconv.FormatInt(punchMs, 10) +
 		", predOff=" + strconv.Itoa(e.predictionOffCount) +
 		", deadCombo=" + strconv.FormatBool(e.deadNatComboLocked()) +
-		", sameIp=" + strconv.FormatBool(e.samePublicIpAsHostLocked()) + "), auto relay"
+		", sameIp=" + strconv.FormatBool(e.samePublicIpAsHostLocked()) +
+		", recvEver=" + strconv.FormatBool(recvEver) + "), auto relay"
 	e.mu.Unlock()
 
 	e.app.netLog("info", detail)
@@ -247,9 +255,21 @@ func (e *connEngine) cancelAutoRelayDirectorArm() {
 
 // ---- 触发（CM:12822-12846）----
 
+// turnUnhealthyCooldown TURN 判死冷却窗（模组 RelayOrchestrator.turnUnhealthyActive）：
+// 判死只冷却 60s，瞬时故障不应判整个会话死刑，到期允许自动中继再试 TURN。
+const turnUnhealthyCooldown = 60 * time.Second
+
+// turnUnhealthyActiveLocked TURN 是否仍处于"不可用"。调用方必须已持 e.mu。
+func (e *connEngine) turnUnhealthyActiveLocked() bool {
+	if !e.autoRelayTurnUnhealthy {
+		return false
+	}
+	return time.Now().UnixMilli()-e.autoRelayTurnUnhealthyAtMs < turnUnhealthyCooldown.Milliseconds()
+}
+
 func (e *connEngine) fireAutoRelay() {
 	e.mu.Lock()
-	turnNext := !e.autoRelayTurnUnhealthy && !e.autoRelayTurnAttempted
+	turnNext := !e.turnUnhealthyActiveLocked() && !e.autoRelayTurnAttempted
 	playerNext := !e.autoRelayPlayerAttempted
 	e.mu.Unlock()
 	switch {
@@ -269,7 +289,10 @@ func (e *connEngine) fireAutoTurn() {
 	e.app.netLog("info", txtLogAutoTurn)
 	e.notifyState(phaseTurn, statusTrying, "", txtModeAutoTurn)
 	e.app.netLog("info", "[AutoRelay] auto TURN fired")
-	_ = e.useTurnRelay()
+	if err := e.useTurnRelay(); err != nil {
+		e.app.netLog("warn", "TURN 启动失败: "+err.Error())
+		e.relayFailOrAuto(keyAutoTurnFailed, err.Error())
+	}
 }
 
 func (e *connEngine) fireAutoPlayer() {
@@ -281,7 +304,10 @@ func (e *connEngine) fireAutoPlayer() {
 	e.app.netLog("info", txtLogAutoPlayer)
 	e.notifyState(phasePrelay, statusTrying, "", txtModeAutoPlayer)
 	e.app.netLog("info", "[AutoRelay] auto player relay fired")
-	_ = e.usePlayerRelay()
+	if err := e.usePlayerRelay(); err != nil {
+		e.app.netLog("warn", "玩家中继启动失败: "+err.Error())
+		e.relayFailOrAuto(keyAutoRelayFailed, err.Error())
+	}
 }
 
 // ---- 失败统一口（CM:12849-12905）----
@@ -306,7 +332,7 @@ func (e *connEngine) autoRelayFailoverOrEnd(reasonKey, reasonText string) {
 		e.mu.Unlock()
 		return
 	}
-	turnNext := !e.autoRelayTurnUnhealthy && !e.autoRelayTurnAttempted
+	turnNext := !e.turnUnhealthyActiveLocked() && !e.autoRelayTurnAttempted
 	playerNext := !e.autoRelayPlayerAttempted
 	e.mu.Unlock()
 
@@ -469,10 +495,11 @@ func (e *connEngine) onRelayVerifyDead(turnPath bool) {
 	e.carrierSwapFrom = from
 	if turnPath {
 		e.autoRelayTurnUnhealthy = true
+		e.autoRelayTurnUnhealthyAtMs = time.Now().UnixMilli() // 60s 冷却起点（模组 F2）
 	}
 	playerTried := e.autoRelayPlayerAttempted
 	turnTried := e.autoRelayTurnAttempted
-	turnUnhealthy := e.autoRelayTurnUnhealthy
+	turnUnhealthy := e.turnUnhealthyActiveLocked()
 	e.mu.Unlock()
 
 	if turnPath {
@@ -712,6 +739,7 @@ func (e *connEngine) stopAutoRelayAll() {
 	e.autoRelayMode = false
 	e.autoRelayTurnAttempted = false
 	e.autoRelayTurnUnhealthy = false
+	e.autoRelayTurnUnhealthyAtMs = 0
 	e.autoRelayPlayerAttempted = false
 	e.autoRelayArmedRound = autoRelayInitialRound
 	e.mu.Unlock()

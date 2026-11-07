@@ -28,15 +28,7 @@
     els.visible = VL.$("#create-visible");
     els.msPublish = VL.$("#create-ms-publish");
     els.msInstance = VL.$("#create-ms-instance");
-    els.msNew = VL.$("#create-ms-new");
-    els.msDel = VL.$("#create-ms-del");
-    els.msForm = VL.$("#create-ms-form");
-    els.msName = VL.$("#create-ms-name");
-    els.msDir = VL.$("#create-ms-dir");
-    els.msLoader = VL.$("#create-ms-loader");
-    els.msGv = VL.$("#create-ms-gv");
-    els.msSaveNew = VL.$("#create-ms-save-new");
-    els.msCancelNew = VL.$("#create-ms-cancel-new");
+    els.msManage = VL.$("#create-ms-manage");
     els.warn = VL.$("#create-pw-warn");
     els.error = VL.$("#create-error");
     els.btn = VL.$("#create-btn");
@@ -78,7 +70,6 @@
     });
     els.msInstance.innerHTML = html;
     els.msInstance.value = list.some(function (it) { return it.name === active; }) ? active : "";
-    if (els.msDel) els.msDel.disabled = !els.msInstance.value;
   }
 
   function loadModSync() {
@@ -87,7 +78,26 @@
       msView = v || null;
       renderInstances();
       els.msPublish.checked = !(msView && msView.hostModSyncPublish === false);
+      autofillFromEnv();
     }, function () { /* 后端不可用时保持默认，不打扰玩家 */ });
+  }
+
+  // 用后端推断出的 (加载器, MC 版本) 自动填进表单。
+  //
+  // 这两个字段以前必须玩家手填：后端探测默认实例时 loader 硬编码 fabric、
+  // gameVersion 留空。可它们本来就写在磁盘上（versions/ 目录名 + mods 里的 jar 名），
+  // 后端已改成自动推断（modsync_env.go: modSyncInferFromModsDir）。
+  // 这里只负责把推断结果铺到表单——只填空着的框，玩家填过的绝不覆盖。
+  function autofillFromEnv() {
+    if (!msView) return;
+    var loader = String(msView.loader || "").toLowerCase();
+    if (loader && els.loader && !els.loader.dataset.userEdited) {
+      if (els.loader.value !== loader) els.loader.value = loader;
+    }
+    var ver = String(msView.mcVersion || "").trim();
+    if (ver && els.version && !els.version.value.trim()) {
+      els.version.value = ver;
+    }
   }
 
   // SaveModSyncSettings 是整体回写：少带任何一个字段就等于把它删掉。
@@ -114,47 +124,34 @@
     });
   }
 
-  function showInstanceForm(show) {
-    if (!els.msForm) return;
-    els.msForm.classList.toggle("hidden", !show);
-    if (show) els.msName.focus();
-  }
-
   function bindModSync() {
     if (!els.msInstance) return;
     els.msInstance.addEventListener("change", function () {
       saveModSync({ activeInstance: els.msInstance.value });
+      applyInstanceToForm(els.msInstance.value);
     });
     els.msPublish.addEventListener("change", function () {
       saveModSync({ hostModSyncPublish: !!els.msPublish.checked });
     });
-    els.msNew.addEventListener("click", function () { showInstanceForm(true); });
-    els.msCancelNew.addEventListener("click", function () { showInstanceForm(false); });
-    els.msDel.addEventListener("click", function () {
-      var name = els.msInstance.value;
-      if (!name) return;
-      var rest = msInstances().filter(function (it) { return it.name !== name; });
-      saveModSync({ instances: rest, activeInstance: "" }).then(function () {
-        VL.toast(VL.t("voxlink.app.ms.deleted", "已删除实例「%s」", name), "success");
-      });
-    });
-    els.msSaveNew.addEventListener("click", function () {
-      var name = els.msName.value.trim();
-      var dir = els.msDir.value.trim();
-      if (!name) { VL.toast(VL.t("voxlink.app.ms.need_name", "给实例起个名字"), "error"); return; }
-      if (!dir) { VL.toast(VL.t("voxlink.app.ms.need_dir", "要填 mods 目录"), "error"); return; }
-      var list = msInstances().filter(function (it) { return it.name !== name; });
-      list.push({
-        name: name,
-        loader: els.msLoader.value || "fabric",
-        gameVersion: els.msGv.value.trim(),
-        modsDir: dir
-      });
-      saveModSync({ instances: list, activeInstance: name }).then(function () {
-        showInstanceForm(false);
-        VL.toast(VL.t("voxlink.app.ms.saved", "已保存实例「%s」", name), "success");
-      });
-    });
+    // 实例的新建/编辑/删除统一收口到设置页（准则：避免同一件事两个入口）。
+    // 建房时只需要"选哪个"，改配置再跳过去，回来下拉自然是新清单。
+    if (els.msManage) els.msManage.addEventListener("click", function () { VL.showPage("settings"); });
+  }
+
+  // 选中某个实例后，把它的加载器与 MC 版本带进表单——玩家选了实例却还要再填一遍，纯属重复劳动。
+  // 选「不同步模组」时不动表单，玩家手填的值仍然有效。
+  function applyInstanceToForm(name) {
+    if (!name) return;
+    var it = msInstances().filter(function (x) { return x.name === name; })[0];
+    if (!it) return;
+    if (els.loader && it.loader) {
+      els.loader.value = String(it.loader).toLowerCase();
+      // 来自实例的值算"玩家已定"：后续自动推断不该再改它
+      els.loader.dataset.userEdited = "1";
+    }
+    if (els.version && it.gameVersion) {
+      els.version.value = String(it.gameVersion);
+    }
   }
 
   // 有密码 → 自动大厅隐藏并提示
@@ -284,7 +281,8 @@
 function resolveLoader() {
     var v = (els.loader.value || "").toLowerCase();
     if (v === "forge" || v === "neoforge" || v === "fabric" || v === "unknown") return v;
-    return "fabric";
+    // 空 = 玩家没指定；不再默认成 fabric（会让"其他游戏"的房被错标成 MC 房）
+    return "";
   }
 
   // 游戏版本：非空、≤16 字符
@@ -312,12 +310,8 @@ function resolveLoader() {
       return;
     }
 
+    // 游戏版本非必填：不填的房间只在网页端/应用端可见（游戏内大厅按版本筛不到它）
     var gameVersion = resolveGameVersion();
-    if (!gameVersion) {
-      showError(VL.t("voxlink.app.create.need_version", "请填写游戏版本，例如 1.21.1"));
-      els.version.focus();
-      return;
-    }
 
     var req = {
       name: els.name.value.trim() || "VoxLink Room",
@@ -386,6 +380,10 @@ function resolveLoader() {
 
     els.categoryCustom.addEventListener("input", function () { els.error.classList.add("hidden"); });
     els.version.addEventListener("input", function () { els.error.classList.add("hidden"); });
+    // 玩家一旦自己动过加载器，就不再让自动推断覆盖它（下回进页面清空标记重新推断）
+    if (els.loader) {
+      els.loader.addEventListener("change", function () { els.loader.dataset.userEdited = "1"; });
+    }
     els.btn.addEventListener("click", create);
     if (els.port) {
       els.port.addEventListener("input", function () { clearPortError(); });

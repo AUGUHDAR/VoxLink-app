@@ -28,6 +28,10 @@ type appSettings struct {
 	// Language 界面语言："auto"（默认，跟随系统/WebView 语言）或 lang/ 下的具体代码（zh_cn 等）。
 	// 只有带界面的版本用得上，CLI 按用户裁决不做多语言。
 	Language string `json:"language"`
+	// AutoUpdate 自动更新检测开关（默认开）。关掉后开机不查，设置页手动检查仍可用。
+	AutoUpdate *bool `json:"autoUpdate"`
+	// UpdatePromptAt 上次更新提示的玩家选择："later"=下次启动再提醒，空=从未提示（开机照常查）。
+	UpdatePromptAt string `json:"updatePromptAt"`
 }
 
 func defaultSettings() appSettings {
@@ -37,6 +41,7 @@ func defaultSettings() appSettings {
 		Theme:        "light",
 		ClientTag:    "",
 		RelayEnabled: &on,
+		AutoUpdate:   &on,
 		Language:     "auto",
 	}
 }

@@ -339,7 +339,23 @@
   function connTickRender() {
     if (!conn || conn.status !== "trying") return;
     var sec = Math.max(0, Math.floor((Date.now() - conn.startedAt) / 1000));
-    VL.$("#conn-timer").textContent = VL.t("voxlink.app.room.elapsed", "已用时 %ss", sec);
+    var line = VL.t("voxlink.app.room.elapsed", "已用时 %ss", sec);
+    // 进度段与计时同源刷新：两部分都挂在这一行，分开写会互相覆盖
+    var prog = conn.progress;
+    if (prog) {
+      var bits = [];
+      if (prog.round > 0) bits.push(VL.t("voxlink.app.conn.round", "第 %s 轮重试", prog.round));
+      if (prog.relayTried && prog.relayTried.length) {
+        var laneNames = prog.relayTried.map(function (k) {
+          return k === "turn" ? VL.t("voxlink.app.conn.lane_turn", "服务器中继")
+                             : VL.t("voxlink.app.conn.lane_player", "玩家中继");
+        });
+        bits.push(VL.t("voxlink.app.conn.tried", "已试过：%s", laneNames.join(" → ")));
+      }
+      if (prog.predOff > 0) bits.push(VL.t("voxlink.app.conn.predoff", "端口预测失效 %s 次", prog.predOff));
+      if (bits.length) line += " · " + bits.join(" · ");
+    }
+    VL.$("#conn-timer").textContent = line;
   }
 
   function connStartTick() {
@@ -438,6 +454,8 @@
     timer.classList.toggle("hidden", failed);
     if (!failed) connTickRender();
 
+    // 进度段统一由 connTickRender 渲染（与计时同源，避免互相覆盖）
+
     detail.classList.toggle("hidden", !conn.detail);
     detail.textContent = conn.detail || "";
 
@@ -481,7 +499,9 @@
       tick: null,
       hintTimer: null,
       // 本轮"试过且没连上"的中继道：两条都失败 → 显示 exhausted 兜底文案
-      lanes: { prelay: false, turn: false }
+      lanes: { prelay: false, turn: false },
+      // 引擎推送的结构化进度（轮次 / 预测失效次数 / 已试通道），见 conn_engine.go
+      progress: null
     };
     connStartTick();
     connRender();
@@ -556,17 +576,23 @@
 
     if (status === "trying") {
       if (!phase) return;
-      if (phase === conn.phase && conn.status === "trying") return; // 同通道重复播报：不打断计时
+      // 同通道重复播报：不打断计时、不重走沿检测，但**进度必须刷新**——
+      // 引擎就是靠这些重复播报把轮次/已试通道推上来的，早退会把进度整段丢掉。
+      if (phase === conn.phase && conn.status === "trying") {
+        if (payload && payload.progress) conn.progress = payload.progress;
+        if (payload && payload.detail) conn.detail = payload.detail;
+        connTickRender();
+        connRender();
+        return;
+      }
       // 上一通道还没连上就被换掉 → 走与模组一致的"进行中→空闲且未连上"沿检测
       if (conn.status === "trying") connLaneClosed(conn.phase);
       conn.phase = phase;
       conn.status = "trying";
-      conn.detail = "";
+      conn.detail = payload.detail || "";
+      if (payload && payload.progress) conn.progress = payload.progress;
       conn.startedAt = Date.now();
-      if (phase === "p2p" || phase === "direct") {
-        // 编排器回头继续打洞：新一轮，exhausted 判定清零
-        conn.lanes = { prelay: false, turn: false };
-      } else {
+      if (phase !== "p2p" && phase !== "direct") {
         conn.lanes[phase] = false; // 这条道正在被重新尝试，本轮不计失败
       }
       connStartTick();

@@ -8,7 +8,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net"
+	"net/url"
+	"sort"
 	"sync"
 	"time"
 )
@@ -43,16 +46,26 @@ const (
 	turnFetchMaxAttempts  = 4
 	turnFetchRetryDelay   = 800 * time.Millisecond
 	turnNodeCacheTTL      = 60 * time.Second
+
+	// turnProbeMaxNodes 探测上限（模组 TurnRelayClient.PROBE_MAX_NODES=8）：
+	// relay/list?full=1 下发全量节点后，只探"负载最低的前 8 + 粘性节点"，
+	// 大舰队下探测不拖慢建链，同时不被服务端截断的固定前 N 名锁死。
+	turnProbeMaxNodes = 8
+	// turnStickyDiscount 粘性节点评分折扣（模组 probeScore 的 ×0.8）：
+	// 两个近邻节点RTT 相近时优先回上次那个，避免每次建链在两节点间反复横跳。
+	turnStickyDiscount = 0.8
 )
 
-// ---- 节点列表（fetchNodeList + 60s 缓存 + 4 次重试）----
-
+// turnNodeInfo 一个 TURN 节点。Sessions/MaxSessions 是服务端上报的当前/上限会话数
+// （模组 TurnRelayClient.NodeInfo.sessions/maxSessions；旧服务端无此字段 → 0，按无负载数据处理）。
 type turnNodeInfo struct {
 	ID          string
 	Name        string
 	Host        string
 	Port        int
 	StdTurnPort int
+	Sessions    int
+	MaxSessions int
 }
 
 type turnProbeResult struct {
@@ -65,10 +78,51 @@ var (
 	turnNodeCache     []turnNodeInfo
 	turnNodeCacheBase string
 	turnNodeCacheAt   time.Time
+
+	// turnStickyNodeID 上次选中的节点（模组 TurnRelayClient.lastGoodNodeId）：
+	// 评分打 8 折 + 探测名单保送，换连接不换节点。
+	turnStickyNodeMu sync.Mutex
+	turnStickyNodeID string
 )
 
+// turnRememberGoodNode 记下本次选中的节点（模组 rememberGoodNode，选中后回写）。
+func turnRememberGoodNode(nodeID string) {
+	turnStickyNodeMu.Lock()
+	turnStickyNodeID = nodeID
+	turnStickyNodeMu.Unlock()
+}
+
+// turnLoadRank 负载比 sessions/maxSessions；无负载数据（旧服务端）按 0 处理。
+func turnLoadRank(n turnNodeInfo) float64 {
+	if n.MaxSessions <= 0 {
+		return 0
+	}
+	return float64(n.Sessions) / float64(n.MaxSessions)
+}
+
+// turnProbeScore 选优评分 = rtt × (1 + 负载比) × (粘性 ? 0.8 : 1)。
+// 纯 RTT 选优会把所有人涌向最近节点（雷群效应）；不可达(rtt<0)恒沉底但仍可选中
+// （"探测全超时也照常 bind"的弱网容忍语义不变）。
+func turnProbeScore(p turnProbeResult) float64 {
+	if p.rttMs < 0 {
+		return math.MaxFloat64
+	}
+	score := float64(p.rttMs) * (1.0 + turnLoadRank(p.node))
+	turnStickyNodeMu.Lock()
+	sticky := p.node.ID != "" && p.node.ID == turnStickyNodeID
+	turnStickyNodeMu.Unlock()
+	if sticky {
+		score *= turnStickyDiscount
+	}
+	return score
+}
+
 func turnFetchNodeList(a *App) ([]turnNodeInfo, error) {
-	base := a.baseURL()
+	return turnFetchNodeListBase(a, a.baseURL())
+}
+
+// turnFetchNodeListBase 同 turnFetchNodeList，但显式指定基址（用例注入假服务器用）。
+func turnFetchNodeListBase(a *App, base string) ([]turnNodeInfo, error) {
 	turnNodeCacheMu.Lock()
 	if base == turnNodeCacheBase && time.Since(turnNodeCacheAt) < turnNodeCacheTTL && len(turnNodeCache) > 0 {
 		hit := append([]turnNodeInfo(nil), turnNodeCache...)
@@ -86,9 +140,15 @@ func turnFetchNodeList(a *App) ([]turnNodeInfo, error) {
 				Host        string `json:"host"`
 				Port        int    `json:"port"`
 				StdTurnPort int    `json:"stdTurnPort"`
+				Sessions    int    `json:"sessions"`
+				MaxSessions int    `json:"maxSessions"`
 			} `json:"nodes"`
 		}
-		if err := a.api.get(base, "/relay/list", nil, &data); err != nil {
+		// full=1：服务端 >relay_list_max 时不截断，交由客户端按负载+延迟自测选优
+		// （旧服务端不识别该参数，行为不变 → 向后兼容）。
+		q := url.Values{}
+		q.Set("full", "1")
+		if err := a.api.get(base, "/relay/list", q, &data); err != nil {
 			lastErr = err
 		} else {
 			nodes := make([]turnNodeInfo, 0, len(data.Nodes))
@@ -98,7 +158,10 @@ func turnFetchNodeList(a *App) ([]turnNodeInfo, error) {
 					if name == "" {
 						name = n.ID
 					}
-					nodes = append(nodes, turnNodeInfo{ID: n.ID, Name: name, Host: n.Host, Port: n.Port, StdTurnPort: n.StdTurnPort})
+					nodes = append(nodes, turnNodeInfo{
+						ID: n.ID, Name: name, Host: n.Host, Port: n.Port,
+						StdTurnPort: n.StdTurnPort, Sessions: n.Sessions, MaxSessions: n.MaxSessions,
+					})
 				}
 			}
 			if len(nodes) > 0 {
@@ -129,34 +192,55 @@ func turnFetchNodeList(a *App) ([]turnNodeInfo, error) {
 	return nil, lastErr
 }
 
-// turnProbeNodes 并行探测全部节点：每节点 6 次 PING 取最小 RTT；不通 rtt=-1，按 RTT 升序。
+// turnProbeNodes 并行探测候选节点：每节点 6 次 PING 取最小 RTT；不通 rtt=-1。
+// 返回按 probeScore 升序（rtt×负载×粘性折扣；不可达恒沉底但仍可被选中）。
+// 拉全量列表后只探"负载最低的前 turnProbeMaxNodes 个 + 粘性节点"（模组 PROBE_MAX_NODES 限界），
+// 免得大舰队下探测把建链拖长；旧服务端无负载字段时全员负载 0，等价取前 8 个。
 func turnProbeNodes(nodes []turnNodeInfo) []turnProbeResult {
-	results := make([]turnProbeResult, len(nodes))
+	candidates := nodes
+	if len(nodes) > turnProbeMaxNodes {
+		sorted := append([]turnNodeInfo(nil), nodes...)
+		sort.SliceStable(sorted, func(i, j int) bool {
+			return turnLoadRank(sorted[i]) < turnLoadRank(sorted[j])
+		})
+		candidates = append([]turnNodeInfo(nil), sorted[:turnProbeMaxNodes]...)
+		// 粘性节点保送：即便负载不在前 N 也要参与探测，否则永远换不回来
+		turnStickyNodeMu.Lock()
+		sticky := turnStickyNodeID
+		turnStickyNodeMu.Unlock()
+		if sticky != "" {
+			found := false
+			for _, n := range candidates {
+				if n.ID == sticky {
+					found = true
+					break
+				}
+			}
+			if !found {
+				for _, n := range nodes {
+					if n.ID == sticky {
+						candidates = append(candidates, n)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	results := make([]turnProbeResult, len(candidates))
 	var wg sync.WaitGroup
-	for i := range nodes {
+	for i := range candidates {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i] = turnProbeOne(nodes[i])
+			results[i] = turnProbeOne(candidates[i])
 		}(i)
 	}
 	wg.Wait()
-	// 稳定排序：rtt 升序，不可达排最后
-	for i := 1; i < len(results); i++ {
-		for j := i; j > 0; j-- {
-			ra, rb := results[j-1].rttMs, results[j].rttMs
-			if ra < 0 {
-				ra = 1 << 30
-			}
-			if rb < 0 {
-				rb = 1 << 30
-			}
-			if ra <= rb {
-				break
-			}
-			results[j-1], results[j] = results[j], results[j-1]
-		}
-	}
+	// 稳定排序：probeScore 升序（不可达 rtt=-1 → 恒沉底）
+	sort.SliceStable(results, func(i, j int) bool {
+		return turnProbeScore(results[i]) < turnProbeScore(results[j])
+	})
 	return results
 }
 

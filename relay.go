@@ -177,6 +177,22 @@ func (e *connEngine) guestRelayFail(attempt int64, reason string) {
 	e.relayFailOrAuto(keyAutoRelayFailed, reason)
 }
 
+func (e *connEngine) guestOnRelayDeclined() {
+	e.mu.Lock()
+	standby := e.turnTransport != nil && e.turnTransport.IsConnected()
+	active := e.rInFlight
+	e.mu.Unlock()
+	if standby && !active {
+		e.app.netLog("info", "玩家中继热备暂不可用，主 TURN 状态保持不变")
+		return
+	}
+	if !active {
+		e.app.netLog("info", "忽略超时后迟到的 relay_declined")
+		return
+	}
+	e.guestRelayFail(e.relayAttemptCur(), "房主或中继者拒绝了中继请求")
+}
+
 // guestOnRelayNotify 收到房主的 relay_notify（两种形态分派）。
 func (e *connEngine) guestOnRelayNotify(from string, data map[string]any) {
 	if from != "host" && from != "" {
@@ -191,10 +207,15 @@ func (e *connEngine) guestOnRelayNotify(from string, data map[string]any) {
 		e.mu.Lock()
 		turnLive := e.turnTransport != nil && e.turnTransport.IsConnected()
 		haveStandby := e.turnHotstandby != nil
+		active := e.rInFlight
 		e.mu.Unlock()
-		if turnLive && !haveStandby {
+		if turnLive && !haveStandby && !active {
 			e.app.netLog("info", "relay_notify 到达且 TURN 承载中：建玩家中继热备，不建第二条桥")
 			e.establishHotstandby(relayIP, relayPort)
+			return
+		}
+		if !active {
+			e.app.netLog("info", "忽略超时后迟到的 relay_notify")
 			return
 		}
 		e.app.netLog("info", "收到 relay_notify，开始打洞")
@@ -202,11 +223,25 @@ func (e *connEngine) guestOnRelayNotify(from string, data map[string]any) {
 		return
 	}
 	if sigBool(data, "connected") {
+		e.mu.Lock()
+		turnLive := e.turnTransport != nil && e.turnTransport.IsConnected()
+		e.mu.Unlock()
+		if turnLive {
+			e.app.netLog("info", "玩家中继热备链路就绪，主 TURN 状态保持不变")
+			return
+		}
 		// 模组间已互桥（中继链路就绪）：等我们到中继者的 rudp 起来同样处理
 		e.mu.Lock()
-		e.rConnectedHint = true
+		active := e.rInFlight || e.rRudp != nil
+		if active {
+			e.rConnectedHint = true
+		}
 		already := e.rRudp != nil
 		e.mu.Unlock()
+		if !active {
+			e.app.netLog("info", "忽略超时后迟到的 relay_notify(connected)")
+			return
+		}
 		e.app.netLog("info", "收到 relay_notify(connected)：中继链路就绪")
 		if already {
 			// rudp 已建立但尚未回报（罕见）：直接以现有桥地址回报成功
@@ -357,6 +392,8 @@ func (e *connEngine) relayBridgeDown() {
 	rc, bridge := e.rRudp, e.rBridge
 	e.rRudp = nil
 	e.rBridge = nil
+	e.rInFlight = false
+	e.rDone = false
 	e.mu.Unlock()
 	if bridge != nil {
 		bridge.stop()
@@ -364,7 +401,9 @@ func (e *connEngine) relayBridgeDown() {
 	if rc != nil {
 		_ = rc.Close()
 	}
-	e.notifyState(phasePrelay, statusFailed, "", "中继隧道已断开")
+	e.relayEndManualRelay()
+	e.notifyState(phasePrelay, statusTrying, "", "link_lost")
+	e.autoRelayFailoverOrEnd(keyAutoRelayFailed, "中继隧道已断开")
 }
 
 // ---- host：relay_request 派发 ----
@@ -376,6 +415,14 @@ func (e *connEngine) relayBridgeDown() {
 // hostOnRelayRequest 房主收到 relay_request：挑选候选中继者并派发。
 func (e *connEngine) hostOnRelayRequest(from string, data map[string]any) {
 	e.app.netLog("info", "收到 relay_request")
+
+	// 模组 tryRelay 入口的 relayEnabled 门（CM:538-543）：开关关掉时房主不为任何人派发，
+	// 即刻走 relay_unavailable，不进房内/全局任何一条取材路径。
+	if !e.app.relayEnabled() {
+		e.app.netLog("info", "中继已在设置中关闭，拒绝派发 relay_request")
+		_ = e.sendSignal("relay_declined", map[string]any{}, from)
+		return
+	}
 
 	e.mu.Lock()
 	requester := e.hPeers[from]
@@ -395,10 +442,11 @@ func (e *connEngine) hostOnRelayRequest(from string, data map[string]any) {
 		return
 	}
 
-	// 模房的跨房全局候选池（CM:10879-10883 的注释判定它会造成跨房串流污染，已永久停用）。
-	// 这里按模组口径改为**只在本房间内**挑：已建立且开启 mux 的锥型中继者、
+	// 候选取材优先级（v3，用户定谳"取材=全大厅"）：
+	//   ① 本房在册房客（已建立且开启 mux 的锥型中继者，最快也最可靠）；
+	//   ② 房内无候选/全被拉黑 → 转全局大厅候选池（跨房玩家中继，见 relay_global.go）。
 	// 60 秒失败黑名单、一批最多 3 个并行、8 秒无回音整批拉黑后递归下一批、90 秒总闸兜底。
-	e.relayDispatchOnce(sess, from, reqIP, reqPort, func(batch []*hostPeer, index, size int) {
+	dispatchBatch := func(batch []*hostPeer, index, size int) {
 		// CM:10719-10726：每批留痕"第 N 轮 / M 个候选"。本端是机器可读口径，
 		// 只给键与计数（房主界面没有中继按钮，1.2.0 起手动按钮已退役）。
 		e.app.netLog("info", fmt.Sprintf("relay_batch_index=%d relay_batch_size=%d", index, size))
@@ -420,7 +468,11 @@ func (e *connEngine) hostOnRelayRequest(from string, data map[string]any) {
 			}
 		}
 		e.app.netLog("info", "中继派发完成")
-	})
+	}
+	if !e.relayDispatchOnce(sess, from, reqIP, reqPort, dispatchBatch) {
+		// 房内候选为空：不再直接失败，转全局大厅池（v3）。
+		e.dispatchGlobalRelay(sess, from, reqIP, reqPort)
+	}
 }
 
 // hostOnRelayAccept 候选者回执：把被中继会话挂到候选者 joiner 传输的 mux 子通道上，
@@ -443,6 +495,14 @@ func (e *connEngine) hostOnRelayAccept(from string, data map[string]any) {
 	}
 	mcPort := e.hostPort
 	e.mu.Unlock()
+
+	// v3 跨房候选：它不在本房 hPeers 里，传输挂在专用腿 xrelay-<clientId>（模组
+	// handleRelayAccept 同款查找顺序：先本房在册传输，再 xrelay 键）。
+	if candidateRudp == nil {
+		if leg := e.relayLeg("xrelay-" + from); leg != nil && leg.isMuxEnabled() {
+			candidateRudp = leg
+		}
+	}
 
 	if muxChan <= 0 {
 		// 旧版候选者（无 chan 字段）：v1 数据面已被实证为跨流污染，绝不接旧线
@@ -488,6 +548,12 @@ func allocateRelayMuxChan() int {
 // guestOnRelaySetup 收到 relay_setup：与 target 打洞，把被中继会话接到本端 joiner 传输的
 // mux 子通道上（v2 数据面），再回 relay_accept{forClientId, chan}。
 func (e *connEngine) guestOnRelaySetup(from string, data map[string]any) {
+	// v3 跨房分支（模组 handleRelaySetup 的 crossRoom 分支）：请求来自他房房主，
+	// 不能再复用它连自家房主的 joiner 传输（那是 v1 跨房注入的病根），改建专用 mux 腿。
+	if sigBool(data, "crossRoom") {
+		e.guestCrossRoomRelaySetup(data)
+		return
+	}
 	// 同一个开关的另一半语义：关掉后不为别人中继（模组 relayOk 判据，CM:2026/:7596/:11457 一系）。
 	if !e.app.relayEnabled() {
 		e.app.netLog("info", "中继开关已关闭，婉拒 relay_setup")

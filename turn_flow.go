@@ -16,13 +16,80 @@ import (
 )
 
 const (
-	turnReadyTimeout      = 20 * time.Second // guest 等 host turn_ready 兜底
-	turnTotalBudget       = 35 * time.Second // guest TURN 流程总预算
-	turnReadyResendDelay  = 4 * time.Second  // host turn_ready 投递保险重发
-	stdTurnKeepaliveEvery = 240 * time.Second
-	stdTurnOpTimeoutMs    = 8000
-	stdTurnChannel        = 0x4000
+	// turnReadyFirstCheck 首拍复查间隔（模组 TurnCarrier.turnReadyWatchdog round==0：
+	// 20s 没动静只补拉一次信令、10s 后再看，不直接判死）。
+	turnReadyFirstCheck     = 10 * time.Second
+	turnReadyBaseWait       = 30 * time.Second // 判死基线（模组 round>=1 的 30s）
+	turnReadyDegradedExtend = 20 * time.Second // 信令不健康时的每次展期
+	turnReadyMaxRound       = 3                // 信令不健康最多展期到这里
+	turnReadyTimeout        = 20 * time.Second // 兼容旧常量：首拍触发点
+	turnTotalBudget         = 35 * time.Second // guest TURN 流程总预算
+	turnReadyResendDelay    = 4 * time.Second  // host turn_ready 投递保险重发
+	stdTurnKeepaliveEvery   = 240 * time.Second
+	stdTurnOpTimeoutMs      = 8000
+	stdTurnChannel          = 0x4000
 )
+
+// turnSignalUnhealthy 信令侧是否处于"不健康"（WS 不可用 或 HTTP 轮询连续失败）。
+// 对应模组 isWsConnected/isSignalingDegraded/isSignalPollBackedOff 三判的合并口径：
+// 应用端 WS 有 30s 安全网补拉，pollFails 是唯一的"补拉也在失败"信号。
+func (e *connEngine) turnSignalUnhealthy() bool {
+	e.mu.Lock()
+	sess := e.sess
+	e.mu.Unlock()
+	if sess == nil {
+		return false
+	}
+	if !sess.wsCanUse() {
+		return true
+	}
+	return sess.pollFails >= maxPollFailures
+}
+
+// turnReadyWatchdog guest 侧"等 host 的 turn_ready"分级看门狗（模组 TurnCarrier:370-397）。
+//
+// 基线从原来的固定 20s 改成 30s：host 侧 fetchCred+allocate(8s)+channelBind(8s) 最长约 24s，
+// 再叠信令时延，20/25s 判死会把仍在建链的 host 误杀（弱网边界竞态，10-31 大修 F4）。
+// 首拍只做一次信令补拉 + 10s 复查；此后信令不健康可再展期最多 3 轮，其余情形按 30s 判死。
+func (e *connEngine) turnReadyWatchdog(std bool, round int) {
+	noReady := !e.turnReady() && e.turnPeerID == "host"
+	if !noReady || e.p2pGuestDone() {
+		return
+	}
+	if round == 0 {
+		e.app.netLog("warn", "20s 未收到 turn_ready，补拉一次信令，10s 后复查")
+		e.requestSignalCatchUp()
+		time.AfterFunc(turnReadyFirstCheck, func() { e.turnReadyWatchdog(std, 1) })
+		return
+	}
+	waited := turnReadyBaseWait + time.Duration(round-1)*turnReadyDegradedExtend
+	if e.turnSignalUnhealthy() && round < turnReadyMaxRound {
+		e.app.netLog("warn", fmt.Sprintf("信令不健康，turn_ready 等待展期至 %s", waited))
+		e.requestSignalCatchUp()
+		time.AfterFunc(turnReadyDegradedExtend, func() { e.turnReadyWatchdog(std, round+1) })
+		return
+	}
+	kind := "turn_ready"
+	if std {
+		kind = "stdTurn turn_ready"
+	}
+	e.app.netLog("warn", fmt.Sprintf("%s 等待 %s 仍未就绪（房主失联/信令丢失），拆除 TURN", waited, kind))
+	e.teardownTurn(true)
+}
+
+// requestSignalCatchUp 立刻补拉一次信令（模组 RoomManager.catchUpSignalOnce）：
+// WS 健康时 WS 推送可能卡在"看着活着但不再来帧"的半开态，主动 HTTP 拉一拍兜住。
+func (e *connEngine) requestSignalCatchUp() {
+	e.mu.Lock()
+	sess := e.sess
+	e.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	go func() {
+		_, _ = sess.httpPollOnce()
+	}()
+}
 
 // hostCapabilitiesOf 取房主能力表原始数组（join 回包 room.hostCapabilities，
 // server-go/roommanager.go:897 透出；JSON 反序列化后为 []any）。
@@ -357,8 +424,11 @@ func (e *connEngine) turnGuestFlow(code, token, clientID string, room map[string
 	if probed[0].rttMs < 0 {
 		e.app.netLog("warn", "全部节点探测超时，仍尝试 bind（弱网）")
 	} else {
-		e.app.netLog("info", fmt.Sprintf("已选节点 %s（rtt=%dms）", node.ID, probed[0].rttMs))
+		e.app.netLog("info", fmt.Sprintf("已选节点 %s（rtt=%dms 负载=%d/%d）",
+			node.ID, probed[0].rttMs, node.Sessions, node.MaxSessions))
 	}
+	// 粘性：记下选中节点，下次选优享 8 折 + 探测名单保送（防近邻节点间反复横跳）
+	turnRememberGoodNode(node.ID)
 
 	// 标准 TURN（双方 stdTurnV1 + 节点双栈 stdTurnPort>0）→ RFC 5766；
 	// 任一端旧版/节点未启用 → 自定义协议 v1
@@ -373,7 +443,7 @@ func (e *connEngine) turnGuestFlow(code, token, clientID string, room map[string
 func (e *connEngine) turnReady() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.turnTransport != nil && e.turnTransport.IsConnected()
+	return e.turnTransport != nil && e.turnTransport.isConnected()
 }
 
 // turnV1GuestFlow 自定义协议 v1（:37000 BIND/DATA）。
@@ -444,16 +514,8 @@ func (e *connEngine) turnV1GuestFlow(node turnNodeInfo, code, token, clientID st
 		"punchAuth": true,
 	}, "host")
 
-	// turn_ready 兜底 20s（handleTurnReady 到达即 start+桥接）
-	time.AfterFunc(turnReadyTimeout, func() {
-		e.mu.Lock()
-		noReady := e.turnTransport == nil || !e.turnTransport.started.Load()
-		e.mu.Unlock()
-		if noReady && !e.p2pGuestDone() {
-			e.app.netLog("warn", "20s 未收到 turn_ready（房主失联/信令丢失），拆除 TURN")
-			e.teardownTurn(true)
-		}
-	})
+	// turn_ready 分级看门狗（20s 首拍补拉 → 30s 基线判死，信令不健康可展期）
+	time.AfterFunc(turnReadyTimeout, func() { e.turnReadyWatchdog(false, 0) })
 }
 
 // stdTurnGuestFlow 标准 TURN guest（RFC 5766）：签 cred → Allocate → 发 turn_alloc
@@ -501,15 +563,8 @@ func (e *connEngine) stdTurnGuestFlow(node turnNodeInfo, code, token, clientID s
 		"punchAuth":   true,
 	}, "host")
 
-	time.AfterFunc(turnReadyTimeout, func() {
-		e.mu.Lock()
-		noReady := e.turnTransport == nil || !e.turnTransport.started.Load()
-		e.mu.Unlock()
-		if noReady && !e.p2pGuestDone() {
-			e.app.netLog("warn", "20s 未收到 stdTurn turn_ready，拆除 TURN")
-			e.teardownTurn(true)
-		}
-	})
+	// turn_ready 分级看门狗（stdTurn 版；同一套 20s 首拍 / 30s 基线判死）
+	time.AfterFunc(turnReadyTimeout, func() { e.turnReadyWatchdog(true, 0) })
 }
 
 // applyTurnAuth TURN 路径密钥现场重派生（不沿用打洞阶段密钥）：
@@ -859,10 +914,17 @@ func (e *connEngine) turnGuestBridgeUp(transport *rudpConn) {
 
 	addr, bridge, err := startGuestBridge(transport, func() {
 		e.app.netLog("warn", "TURN 桥已断开")
-		e.teardownTurn(false)
 		e.mu.Lock()
 		e.gP2PDone = false
 		e.mu.Unlock()
+		e.notifyState(phaseTurn, statusTrying, "", "link_lost")
+		e.teardownTurn(false)
+		e.mu.Lock()
+		recovered := e.rDone || e.rInFlight || e.rRudp != nil
+		e.mu.Unlock()
+		if !recovered {
+			e.autoRelayFailoverOrEnd(keyAutoTurnFailed, "TURN 中继隧道已断开")
+		}
 	})
 	if err != nil {
 		e.mu.Lock()

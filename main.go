@@ -31,6 +31,12 @@ func main() {
 		OnStartup:   app.startup,
 		OnShutdown:  app.shutdown,
 		Bind:        []interface{}{app},
+		// 拖放必须走 Wails 原生通道：WebView2 里 dataTransfer 只有 File 对象、拿不到绝对路径，
+		// 这是"拖进来没反应"的根因。DisableWebViewDrop 顺带堵掉"拖到别处当成打开文件"的空窗口。
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop:     true,
+			DisableWebViewDrop: true,
+		},
 		Windows: &windows.Options{
 			Theme: windows.SystemDefault,
 		},

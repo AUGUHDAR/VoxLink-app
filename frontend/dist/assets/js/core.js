@@ -61,6 +61,54 @@ window.VL = window.VL || {};
       .replace(/'/g, "&#39;");
   };
 
+  // 浏览器原生行为禁用：拖入文件不许当"打开页面"、不许出右键菜单、F5/Ctrl+滚轮缩放这类桌面端没有意义的快捷键
+  function bindBrowserGuards() {
+    // 拖放：默认一律 preventDefault（阻止 WebView 把文件当"打开"弹空窗口）。
+    // 只认 --wails-drop-target:drop 标记的目标；路径由 Wails OnFileDrop 回调给，不靠 dataTransfer。
+    function dropTargetOf(el) {
+      var n = el;
+      while (n && n.nodeType === 1) {
+        var v = window.getComputedStyle(n).getPropertyValue("--wails-drop-target").trim();
+        if (v === "drop") return n;
+        n = n.parentElement;
+      }
+      return null;
+    }
+    ["dragenter", "dragover", "dragleave", "drop"].forEach(function (name) {
+      window.addEventListener(name, function (ev) {
+        // 始终 preventDefault：这是"拖入即打开文件"的关键拦截点
+        ev.preventDefault();
+        if (!dropTargetOf(ev.target)) {
+          ev.stopPropagation();
+        }
+      }, true);
+    });
+
+    // 右键菜单：桌面 App 不该弹网页菜单
+    window.addEventListener("contextmenu", function (ev) {
+      ev.preventDefault();
+    }, true);
+
+    // 快捷键：刷新/查找/缩放/开发者快捷键一律吃掉（B 端桌面壳里这些要么无效要么吓人）
+    window.addEventListener("keydown", function (ev) {
+      var k = (ev.key || "").toLowerCase();
+      var ctrl = ev.ctrlKey || ev.metaKey;
+      if (k === "f5" || (ctrl && (k === "r" || k === "f" || k === "p" || k === "s" || k === "+" || k === "-" || k === "0"))) {
+        ev.preventDefault();
+      }
+      if (ev.ctrlKey && ev.shiftKey && (k === "i" || k === "j" || k === "c")) {
+        ev.preventDefault();
+      }
+    }, true);
+
+    // Ctrl + 滚轮缩放整个界面：桌面端不该有
+    window.addEventListener("wheel", function (ev) {
+      if (ev.ctrlKey) ev.preventDefault();
+    }, { passive: false, capture: true });
+  }
+
+  VL.bindBrowserGuards = bindBrowserGuards;
+
   // 目录选择：任何带 data-browse-dir 的按钮，点击后把选中的路径写回它前面那个输入框，
   // 并补发一次 change，让既有的联动（校验/回写）照常跑。后端没有对话框能力时返回空串，
   // 此时什么都不改，玩家填的原值保持不动。

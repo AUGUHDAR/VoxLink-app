@@ -23,6 +23,10 @@
     // 设置页里有个开关写在另一份文件（modsync.json），可能被创建房间页改过，
     // 切过来时刷新一次，避免显示旧值。
     if (name === "settings" && VL.refreshSettings) VL.refreshSettings();
+    // 反过来同理：实例清单现在只在设置页维护（新建/改名/删除/换当前都在那边），
+    // 切回创建页必须重拉一次，否则下拉里还是进来时那份旧清单——
+    // 玩家在设置页加完实例回到建房页，会发现新实例压根不在选项里。
+    if (name === "create" && VL.createAutoDetect) VL.createAutoDetect();
   };
 
   function bindNav() {
@@ -109,6 +113,7 @@
     await VL.initLang();
     VL.hydrateIcons(document);
     VL.applyI18n(document);
+    VL.bindBrowserGuards();
     VL.initLobby();
     VL.initJoin();
     VL.initCreate();
@@ -116,6 +121,7 @@
     VL.initTicket();
     VL.initLinks();
     VL.initSettings();
+    if (VL.update) { VL.update.bind(); VL.update.bindEvents(); }
     bindNav();
     bindEvents();
 
@@ -141,6 +147,12 @@
       }
       updateSessionUI(null);
     } catch (e) { /* 无后端 */ }
+
+    // 工单回复提示：启动时查一次未读，有回复就浮出提示卡
+    if (VL.checkTicketReplies) VL.checkTicketReplies();
+
+    // 更新检查放最后: 不阻塞首屏, 也不跟会话恢复抢时序
+    if (VL.update) VL.update.checkOnBoot();
   }
 
   if (document.readyState === "loading") {

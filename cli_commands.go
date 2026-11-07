@@ -267,10 +267,19 @@ func describePayload() string {
 }
 
 // knownEvents 事件名清单（前端与启动器按这个分支）。
+//
+// conn:state 的 progress 是"连接进度结构化快照"（conn_engine.go: connProgressSnapshot）：
+//   round      int      持续重试轮次（涨 = 还在推进，不动 = 卡在某一轮）
+//   predOff    int      端口预测失效累计次数（高 = 对方 NAT 严，打洞本来就难）
+//   relayTried []string 已试过的中继通道，按尝试顺序：turn / player
+//   autoRelay  bool     是否已进入自动中继编排
+//
+// 启动器可据此做进度显示或"是否卡住"的判定，不必自己数秒猜。
+// progress 为可选字段：尚未建立连接时不存在。
 func knownEvents() []map[string]any {
 	return []map[string]any{
 		{"event": "session:state", "fields": []string{"state", "room"}},
-		{"event": "conn:state", "fields": []string{"phase", "status", "address", "detail"}},
+		{"event": "conn:state", "fields": []string{"phase", "status", "address", "detail", "nat", "progress"}},
 		{"event": "signal", "fields": []string{"type", "from", "data", "timestamp"}},
 		{"event": "net:log", "fields": []string{"level", "msg", "ts"}},
 	}

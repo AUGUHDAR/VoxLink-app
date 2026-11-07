@@ -253,6 +253,11 @@ func (r *modSyncRoutes) all() []string {
 // 测试卫生：settingsPath 与 modsync.json 全落 t.TempDir()，绝不碰 %APPDATA%/VoxLinkApp。
 func newModSyncGateApp(t *testing.T, routes *modSyncRoutes, serve func(w http.ResponseWriter, route string)) *App {
 	t.Helper()
+	// 关掉默认实例自动探测：本组用例包含"清空实例 → 应 NOT_CONFIGURED"这一档，
+	// 若探测自动从本机找到一个真实 mods 目录，该档永远命中不了（跑在装过 MC 的机器上必假失败）。
+	prev := disableDefaultInstanceDetect
+	disableDefaultInstanceDetect = true
+	t.Cleanup(func() { disableDefaultInstanceDetect = prev })
 	a := newRelayTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		route := r.URL.Query().Get("route")
 		routes.hit(route)

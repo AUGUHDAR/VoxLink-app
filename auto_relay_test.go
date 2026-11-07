@@ -62,7 +62,7 @@ func connEvents(sink *captureSink) []map[string]any {
 	return out
 }
 
-// TestAutoRelayDirectorGates 三道"不该触发"的门：没开始打洞、时长不足、收过包。
+// TestAutoRelayDirectorGates 三道"不该触发"的门：没开始打洞、时长不足、收过包但证据不够。
 func TestAutoRelayDirectorGates(t *testing.T) {
 	a, sink := newAutoRelayTestApp(t)
 	e := a.engine
@@ -74,7 +74,9 @@ func TestAutoRelayDirectorGates(t *testing.T) {
 	}{
 		{"未开始打洞(punchUiStartMs=0)", 0, false},
 		{"时长不足 10s", time.Now().UnixMilli() - 5_000, false},
-		{"收过对端包（直连还有戏）", time.Now().UnixMilli() - 60_000, true},
+		// 零收包自 10-31 大修起只作早档(tierA)前提：收过包但既无死局 NAT 证据、
+		// 也没到 tierB/tierC 时长门槛时，仍然不该触发（半开场景要等够 45s）。
+		{"收过对端包且证据不足(20s)", time.Now().UnixMilli() - 20_000, true},
 	}
 	for _, c := range cases {
 		sink.events = nil
@@ -89,6 +91,27 @@ func TestAutoRelayDirectorGates(t *testing.T) {
 		if got := connEvents(sink); len(got) != 0 {
 			t.Fatalf("%s：不该触发任何中继，实际 %v", c.name, got)
 		}
+	}
+}
+
+// TestAutoRelayRecvEverDoesNotVetoTierC 半开场景回归：收过对端控制包（punchRecvEver=true）
+// 但 MC 建连无望时，tierC 兜底档仍必须触发中继。
+// 旧实现把"零收包"当所有档位的硬前提，半开玩家会无限空转打洞（10-31 线上定谳）。
+func TestAutoRelayRecvEverDoesNotVetoTierC(t *testing.T) {
+	a, sink := newAutoRelayTestApp(t)
+	e := a.engine
+	e.mu.Lock()
+	e.punchUiStartMs = time.Now().UnixMilli() - 46_000
+	e.punchRecvEver = true // 收过包：不再一票否决
+	e.gLocalNat = natUnknown
+	e.gRemoteNat = natUnknown
+	e.predictionOffCount = 0
+	e.mu.Unlock()
+
+	sink.events = nil
+	e.autoRelayTickOnce(e.sess)
+	if got := connEvents(sink); len(got) == 0 {
+		t.Fatal("收过包 + 满 45s：tierC 兜底档必须触发中继，实际未触发")
 	}
 }
 

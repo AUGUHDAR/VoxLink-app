@@ -348,7 +348,7 @@ func (e *connEngine) attemptBgPlayerRelay() {
 	if isHost || clientID == "" {
 		return
 	}
-	_ = e.sendSignal("relay_request", map[string]any{"clientId": clientID}, "host") // CM:12300-12303
+	_ = e.sendSignal("relay_request", map[string]any{"clientId": clientID, "standby": true}, "host") // CM:12300-12303
 	e.app.netLog("info", "voxlink.turn.hotstandby_requested")
 }
 

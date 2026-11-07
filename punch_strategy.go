@@ -4,6 +4,8 @@ package main
 // PunchStrategySelector.java）。NAT 分级取自 StunProbe 两服务器比对：
 // 公网 IP 与端口都相同才是 cone；IP 不同直接 hard；同 IP 时 |delta|<100 才是 easySym。
 
+import "strings"
+
 type natClass int
 
 const (
@@ -66,13 +68,27 @@ func natClassFromDelta(samples []stunMappedAddr) natClass {
 }
 
 // natClassFromRoomType 房间上报 natType 字符串 → 分级。
+//
+// 取值域 = StunProbe.NatType.key 的 7 档 + 早期 API 三档遗留值（open/moderate/strict，
+// 服务端 natTypeValid 白名单仍会透传）。必须整词匹配，绝不能用 Contains("strict")：
+// port_restricted_cone / restricted_cone 字面量里嵌着 "strict"，子串匹配会把最常见的
+// 锥型全部误判成对称 NAT。
 func natClassFromRoomType(t string) natClass {
 	switch t {
-	case "full_cone", "restricted_cone", "port_restricted_cone", "cone":
+	case "full_cone", "restricted_cone", "port_restricted_cone", "cone",
+		"open", "moderate":
 		return natCone
 	case "symmetric_easy_inc", "symmetric_easy_dec", "symmetric_easy":
 		return natEasySym
-	case "symmetric", "symmetric_hard":
+	case "symmetric", "symmetric_hard", "symmetric_hard_inc", "symmetric_hard_dec",
+		"strict":
+		return natHardSym
+	case "", "unknown":
+		return natUnknown
+	}
+	// 兜底：新出现的对称细分名（不含 cone 的 sym*）按对称处理，其余未知
+	lower := strings.ToLower(t)
+	if strings.Contains(lower, "sym") && !strings.Contains(lower, "cone") {
 		return natHardSym
 	}
 	return natUnknown

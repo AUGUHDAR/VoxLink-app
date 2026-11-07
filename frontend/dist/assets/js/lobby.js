@@ -15,7 +15,7 @@
     total: 0,
     categories: {},   // key -> 中文名
     loading: false,
-    excludeHL: false  // 「排除 Happy Link」开关，只过滤当前这一页，不写盘也不改服务端查询
+    source: ""        // 来源筛选：""=全部 / "voxlink" / "happylink"（走服务端查询，口径与网页端一致）
   };
 
   var els = {};
@@ -30,7 +30,7 @@
     els.search = VL.$("#lobby-search");
     els.category = VL.$("#lobby-category");
     els.loaders = VL.$("#lobby-loaders");
-    els.excludeHL = VL.$("#lobby-exclude-hl");
+    els.source = VL.$("#lobby-source");
     els.refresh = VL.$("#lobby-refresh");
     els.ip = VL.$("#lobby-ip");
   }
@@ -69,9 +69,18 @@
     if (VL.onCategoriesLoaded) VL.onCategoriesLoaded();
   }
 
+  // 分类 key → 内置兜底名。GetCategories 拉不到时（断网 / 旧服务端 / 首屏竞态），
+  // state.categories 是空表，卡片就会把 "survival"/"build" 这种英文 key 直接甩给玩家
+  // （违反"说人话"与"同一概念全站同一词"）。后端给出的翻译仍然优先。
+  var CAT_FALLBACK = {
+    survival: "生存", build: "建筑", tech: "科技", modpack: "整合包",
+    mini: "小游戏", adventure: "冒险", pvp: "PVP", creative: "创造",
+    redstone: "红石", skyblock: "空岛", other: "其他"
+  };
+
   function catName(key) {
     if (!key) return VL.t("voxlink.app.category.none", "未分类");
-    return state.categories[key] || key;
+    return state.categories[key] || CAT_FALLBACK[key] || key;
   }
 
   // 只改"应用端自己写的那几个选项"的文字（全部分类 / 未分类 / 自定义…）。
@@ -139,12 +148,11 @@
       '<div class="card card-hoverable room-card">' +
       '  <div class="room-card-top">' +
       '    <div class="room-name" title="' + VL.esc(r.name || "") + '">' +
-      VL.esc(r.name || VL.t("voxlink.app.room.unnamed", "未命名房间")) +
+      // 名字单独包一层：.room-name 是 flex 容器，直接放文本节点会被当成匿名 flex item，
+      // text-overflow:ellipsis 对它不生效，长房名会被硬切掉（玩家看到"名字突然没了"）。
+      '<span class="room-name-text">' + VL.esc(r.name || VL.t("voxlink.app.room.unnamed", "未命名房间")) + "</span>" +
       (r.hasPassword ? '<span class="ico" title="' + VL.esc(VL.t("voxlink.app.join.need_password", "需要密码")) +
         '">' + VL.iconSvg("lock") + "</span>" : "") +
-      (r.nameApproved ? '<span class="pill pill-success" title="' +
-        VL.esc(VL.t("voxlink.app.room.name_approved_title", "房名已审核")) + '">' +
-        VL.esc(VL.t("voxlink.app.room.name_approved", "已审核")) + "</span>" : "") +
       "    </div>" +
       '    <button class="code-chip" data-code="' + VL.esc(r.code || "") + '" title="' +
       VL.esc(VL.t("voxlink.app.room.code_copy_title", "点击复制房间代码")) + '">' +
@@ -163,15 +171,10 @@
     );
   }
 
-  // 「排除 Happy Link」：纯前端过滤当前这一页，与网页端同名开关同一口径
-  // （web/index.html 的 excludeHL 也不写 localStorage、不改服务端查询）。
-  // 因此开着它时同一页可能少几张卡，分页总数仍按服务端返回算——网页端同样如此。
-  // 版本筛选走同一套路：只在前端过当前这一页，不碰 ListRooms 的参数。
+  // 来源筛选走服务端（source 参数），与网页端同一个口径，分页总数也跟着对。
+  // 版本筛选仍是纯前端过滤当前这一页，不碰 ListRooms 的参数。
   function visibleRooms() {
     var rooms = state.rooms || [];
-    if (state.excludeHL) {
-      rooms = rooms.filter(function (r) { return r.source !== "happylink"; });
-    }
     if (state.version) {
       rooms = rooms.filter(function (r) { return versionMatches(r.gameVersion, state.version); });
     }
@@ -274,6 +277,7 @@
         size: state.size,
         category: state.category,
         loader: state.loader,
+        source: state.source,
         search: state.search
       }));
       state.rooms = (data && data.rooms) || [];
@@ -366,6 +370,19 @@
       loadIp();
     });
 
+    // 空态入口按钮（空列表时告诉玩家"现在能做什么"，并一键到位）
+    var emptyCreate = VL.$("#lobby-empty-create");
+    if (emptyCreate) {
+      emptyCreate.addEventListener("click", function () { VL.showPage("create"); });
+    }
+    var emptyRefresh = VL.$("#lobby-empty-refresh");
+    if (emptyRefresh) {
+      emptyRefresh.addEventListener("click", function () {
+        fetchRooms();
+        loadIp();
+      });
+    }
+
     els.search.addEventListener("input", VL.debounce(function () {
       state.search = els.search.value.trim();
       state.page = 1;
@@ -396,11 +413,12 @@
       });
     }
 
-    if (els.excludeHL) {
-      els.excludeHL.addEventListener("click", function () {
-        state.excludeHL = !state.excludeHL;
-        els.excludeHL.classList.toggle("active", state.excludeHL);
-        render();
+    // 来源筛选：走服务端查询（与网页端 sourceFilter 同口径），改了要回第 1 页
+    if (els.source) {
+      els.source.addEventListener("change", function () {
+        state.source = els.source.value || "";
+        state.page = 1;
+        fetchRooms();
       });
     }
 

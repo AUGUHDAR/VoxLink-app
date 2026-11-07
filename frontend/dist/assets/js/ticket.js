@@ -200,6 +200,52 @@
     els.badge.classList.toggle("hidden", n <= 0);
   };
 
+
+  /* ---------------- 启动时的回复提示 ----------------
+   * 玩家提完工单后往往不再回来看，光靠工单页的小红点等于没提醒。
+   * 启动时若检测到"有回复且未读"，在右下角浮出一张带倒计时的提示卡：
+   * 点「查看」跳工单页；倒计时结束（或点「稍后」）收起，下次启动再提醒。 */
+  var noticeTimer = null;
+
+  function hideTicketNotice() {
+    if (noticeTimer) {
+      clearInterval(noticeTimer);
+      noticeTimer = null;
+    }
+    var el = VL.$("#ticket-notice");
+    if (el) el.classList.add("hidden");
+  }
+
+  function showTicketNotice(count) {
+    var el = VL.$("#ticket-notice");
+    if (!el) return;
+    var sub = VL.$("#ticket-notice-sub");
+    if (sub) {
+      sub.textContent = VL.t("voxlink.app.ticket.notice_count", "有 %s 个工单收到了新回复", count);
+    }
+    var left = 15;
+    var countEl = VL.$("#ticket-notice-count");
+    if (countEl) countEl.textContent = "(" + left + "s)";
+    el.classList.remove("hidden");
+    if (noticeTimer) clearInterval(noticeTimer);
+    noticeTimer = setInterval(function () {
+      left -= 1;
+      if (countEl) countEl.textContent = "(" + Math.max(0, left) + "s)";
+      if (left <= 0) {
+        hideTicketNotice();   // 不收标记：下次启动仍会提示
+      }
+    }, 1000);
+  }
+
+  // 启动时调用一次：拉一次服务端回复状态，有未读就弹提示
+  VL.checkTicketReplies = function () {
+    VL.api("TicketPoll").then(function (data) {
+      var unread = Number((data && data.unread) || 0);
+      VL.updateTicketBadge(unread);
+      if (unread > 0) showTicketNotice(unread);
+    }, function () { /* 后端/网络不可用：静默，不打扰启动 */ });
+  };
+
   VL.initTicket = function () {
     els.list = VL.$("#ticket-list");
     els.empty = VL.$("#ticket-empty");
@@ -214,6 +260,17 @@
     els.del = VL.$("#ticket-delete");
     els.send = VL.$("#ticket-reply-send");
     els.submit = VL.$("#ticket-submit");
+
+    var ntView = VL.$("#ticket-notice-view");
+    var ntLater = VL.$("#ticket-notice-later");
+    if (ntView) {
+      ntView.addEventListener("click", function () {
+        hideTicketNotice();
+        VL.showPage("ticket");
+        refresh(true);
+      });
+    }
+    if (ntLater) ntLater.addEventListener("click", hideTicketNotice);
 
     show("list");
     refresh(true);

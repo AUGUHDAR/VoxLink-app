@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	appVersion       = "1.0.1"
+	appVersion       = "1.0.2"
 	defaultServerURL = "https://link.voxdev.top"
 	// clientProtocolVersion 是信令体里的客户端协议号，模组在 SignalingClient.java:199/284
 	// 两处硬编码发 7（语义即 ProtocolNegotiator.PROTOCOL_VERSION_7），服务端用 ">0" 当
@@ -146,6 +146,11 @@ type App struct {
 	// 同一 SignalingClient 生命周期内复用同一幂等键，重试不换 key，服务端按 key 去重复用 clientId）。
 	joinNonceMu sync.Mutex
 	joinNonce   string
+
+	// update 自动更新状态（下载进度/最近一次检查结果）
+	update updateState
+	// quit 退出钩子，由 UI 入口层注入（更新完成后要主动关窗退出）
+	quit func()
 }
 
 // NewApp 创建 App 实例（测试可覆盖 settingsPath）。
@@ -511,6 +516,7 @@ func (a *App) GetSettings() string {
 		"clientTag":    clientTag,
 		"relayEnabled": a.relayEnabled(),
 		"autoUPnP":     a.autoUPnPEnabled(),
+		"autoUpdate":   a.autoUpdateEnabled(),
 	})
 }
 
@@ -524,6 +530,7 @@ func (a *App) SaveSettings(settingsJSON string) string {
 		ClientTag    *string `json:"clientTag"`
 		RelayEnabled *bool   `json:"relayEnabled"`
 		AutoUPnP     *bool   `json:"autoUPnP"`
+		AutoUpdate   *bool   `json:"autoUpdate"`
 		Language     string  `json:"language"`
 	}
 	if err := parseParams(settingsJSON, &req); err != nil {
@@ -564,6 +571,9 @@ func (a *App) SaveSettings(settingsJSON string) string {
 	if req.AutoUPnP != nil {
 		a.settings.AutoUPnP = req.AutoUPnP
 	}
+	if req.AutoUpdate != nil {
+		a.settings.AutoUpdate = req.AutoUpdate
+	}
 	a.mu.Unlock()
 
 	if err := a.saveSettings(); err != nil {
@@ -596,6 +606,8 @@ func (a *App) ListRooms(queryJSON string) string {
 		Size     int    `json:"size"`
 		Category string `json:"category"`
 		Loader   string `json:"loader"`
+		// Source 来源筛选：""=全部 / "voxlink"（排除互通房）/ "happylink"（只看互通房）
+		Source   string `json:"source"`
 		Search   string `json:"search"`
 	}
 	if err := parseParams(queryJSON, &req); err != nil {
@@ -611,13 +623,18 @@ func (a *App) ListRooms(queryJSON string) string {
 	query := url.Values{
 		"page":       {strconv.Itoa(req.Page)},
 		"size":       {strconv.Itoa(req.Size)},
-		"clientType": {"mod"},
+		// 应用端按 app 身份拉列表：服务端据此放行互通房（showHL 在 clientType=app 时恒真），
+		// 并且 mod 房照样全收——写死 "mod" 会让本端看不到 Happy Link 房与互通融合房。
+		"clientType": {"app"},
 	}
 	if req.Category != "" {
 		query.Set("category", req.Category)
 	}
 	if req.Loader != "" {
 		query.Set("loader", req.Loader)
+	}
+	if req.Source == "voxlink" || req.Source == "happylink" {
+		query.Set("source", req.Source)
 	}
 
 	var data struct {

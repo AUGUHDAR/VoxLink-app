@@ -24,7 +24,7 @@ import (
 // mcCmdTimeout 外部枚举命令（wmic / powershell / netstat）的硬超时。
 // 这三条都是无超时的同步子进程：wmic 在 Win11 上可能根本不存在、powershell 冷启动可挂数十秒，
 // 一旦卡住 DetectMcPorts 就永久阻塞，且子进程句柄永不归还。
-const mcCmdTimeout = 8 * time.Second
+const mcCmdTimeout = 20 * time.Second
 
 const (
 	mcMaxResult = 3 // 最多返回端口数
