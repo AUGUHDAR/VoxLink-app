@@ -257,6 +257,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      # 必须取源码：发布说明正文来自仓库里的 changelog-<版本>.md。
+      # 刻意不指定 ref —— 键在 tag 上，默认 checkout 会取到同一个提交。
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -268,20 +272,38 @@ jobs:
           find artifacts -maxdepth 1 -type f -exec cp {} out/ \;
           cd out && sha256sum * > SHA256SUMS.txt && ls -la
 
-      - name: 建 Release（产物名自带版本/平台/架构，UPX 压缩项在正文标注）
+      # 正文主体来自仓库里的 changelog-<版本>.md（纯 delta，无下载说明），
+      # 下载/平台说明由这里统一追加，避免每版手写、也避免忘写。
+      # 1.0.2 曾因 body 是写死的模板、与 1.0.0 逐字节相同而漏掉整版更新内容。
+      - name: 组装发布说明
+        run: |
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"      # 兼容 v1.0.2 形态的标签
+          NOTES="changelog-${VERSION}.md"
+          if [ -f "$NOTES" ]; then
+            echo "正文主体取 $NOTES" >> "$GITHUB_STEP_SUMMARY"
+            cp "$NOTES" release-body.md
+          else
+            echo "::warning file=.github/workflows/release.yml::未找到 $NOTES，正文退回通用模板，本版没有变更说明——请补 changelog-${VERSION}.md 后重跑"
+            echo "正文退回通用模板：缺少 $NOTES" >> "$GITHUB_STEP_SUMMARY"
+            printf '**本版未找到 `%s`，暂无变更说明。**\n' "$NOTES" > release-body.md
+          fi
+          cat >> release-body.md <<'EOF'
+
+          ## 下载说明
+
+          - `VoxLink-UI-*` 是图形界面版，双击即用；`VoxLink-CLI-*` 是无窗口版，给启动器集成，命令行调用、事件走 ndjson。
+          - CLI 版经 UPX 压缩，个别杀软可能误报；每个文件的 SHA256 见 `SHA256SUMS.txt`。
+          - 平台：Windows(x64) / Linux(x64、arm64) / macOS(Apple Silicon、Intel)。
+          - macOS `darwin-arm64` 在 Apple Silicon 上原生构建；`darwin-amd64`（Intel）在 arm64 runner 上交叉编译，CLI 版已在 Rosetta 下实跑验证，UI 版只做过架构与链接的静态核验，若打不开请改用 `darwin-arm64` 或反馈。
+          EOF
+          cat release-body.md
+
+      - name: 建 Release（产物名自带版本/平台/架构）
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.version || github.ref_name }}
           name: ${{ github.event.inputs.version || github.ref_name }}
           draft: ${{ github.event.inputs.draft == 'true' }}
           files: out/*
-          body: |
-            两个版本：`VoxLink-UI-*`（图形界面）、`VoxLink-CLI-*`（给启动器集成，无窗口）。
-            CLI 版经 UPX 压缩，部分杀软可能误报，校验和见 SHA256SUMS.txt。
-
-            macOS 的两个架构：`darwin-arm64` 在 Apple Silicon runner 上原生构建；
-            `darwin-amd64`（Intel）因为 GitHub 已停用 Intel macOS runner，改在同一台
-            arm64 runner 上交叉编译。两者都在 CI 里用 `lipo -archs` 核过架构，
-            Intel 的 CLI 还额外在 Rosetta 下真跑过一次命令面。
-            Intel 的 UI 版只能静态核验（架构 + 链接），没有 Intel 实机跑过，
-            在这台机器上打不开请回退到 `darwin-arm64` 或直接反馈。
+          body_path: release-body.md
