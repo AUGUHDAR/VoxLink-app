@@ -68,7 +68,28 @@ func (a *App) emitConnState(phase, status, address, detail string, nat map[strin
 	if prog := a.connProgressSnapshot(); prog != nil {
 		payload["progress"] = prog
 	}
+	// 缓存最近一次，供 GetConnState（悬浮窗/CLI 轮询）读到——事件是推的，HTTP 只能查快照
+	a.mu.Lock()
+	a.lastConnState = payload
+	a.mu.Unlock()
 	a.emit("conn:state", payload)
+}
+
+// GetConnState 返回最近一次 conn:state 快照（无在途连接时返回 idle）。
+// 悬浮窗要在 MC 画面上显示「127.0.0.1:端口」，而地址只在事件里出现过；
+// 事件是单向推送、错过就没有，因此必须留一份可查询快照。
+func (a *App) GetConnState() string {
+	a.mu.Lock()
+	last := a.lastConnState
+	a.mu.Unlock()
+	if last == nil {
+		return wrapOK(map[string]any{"phase": "", "status": "idle", "address": ""})
+	}
+	out := make(map[string]any, len(last))
+	for k, v := range last {
+		out[k] = v
+	}
+	return wrapOK(out)
 }
 
 // connProgressSnapshot App 侧取进度快照：engine 尚未创建（Init 之前）时返回 nil。

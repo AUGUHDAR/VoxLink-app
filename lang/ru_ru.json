@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "Администратор ответил на ваше сообщение. Открыть?",
   "voxlink.app.ticket.notice_count": "%s тикет(ов) с новыми ответами",
   "voxlink.app.ticket.notice_later": "Позже",
-  "voxlink.app.ticket.notice_view": "Открыть"
+  "voxlink.app.ticket.notice_view": "Открыть",
+  "voxlink.app.nav.join": "Войти",
+  "voxlink.app.nav.create": "Создать",
+  "voxlink.app.nav.me": "Профиль",
+  "voxlink.mobile.launcher_hint": "Добавьте сервер в лаунчере (FCL / Pojav и т.п.) с адресом выше",
+  "voxlink.mobile.instance_dir": "Каталог экземпляра игры",
+  "voxlink.mobile.storage_desc": "Для выбора каталога экземпляра нужен доступ «ко всем файлам». Если игра лежит в Android/data, перенесите её в общее хранилище в настройках лаунчера",
+  "voxlink.mobile.storage_btn": "Выдать доступ",
+  "voxlink.mobile.dir_empty": "Эта папка пуста",
+  "voxlink.mobile.dir_pick": "Выбрать папку",
+  "voxlink.mobile.dir_pick_here": "Взять эту папку",
+  "voxlink.mobile.update_github": "Смотрите новые версии в GitHub Releases"
 }

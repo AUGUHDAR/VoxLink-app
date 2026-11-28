@@ -139,6 +139,24 @@ jobs:
           pkg-config --modversion webkit2gtk-4.1
           go env CC CGO_ENABLED
 
+      - name: 生成 Windows 资源（图标/manifest/版本信息）
+        # go build 不读 build/ 目录：exe 的图标与版本信息只能靠链接期的 .syso 注入。
+        # 不做这一步，Windows 产物就是无图标、无版本信息的通用可执行文件
+        # （1.0.2 及之前正是如此：图标连默认的黑色 W 都没进去，资源目录整块为空）。
+        # rsrc_windows_<arch>.syso 按文件名后缀只对同 arch 的 windows 构建生效，
+        # 其它格（linux/mac、以及 amd64 之外的 windows 架构）完全不受影响。
+        if: matrix.goos == 'windows'
+        run: |
+          go install github.com/tc-hib/go-winres@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          VER=$(sed -n 's/^	appVersion[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' app.go | head -1)
+          VER="${VER%-beta}"
+          echo "版本号=$VER"
+          go-winres make --in winres/winres.json --arch "${{ matrix.goarch }}" --out rsrc \
+            --product-version "$VER" --file-version "$VER"
+          ls -la rsrc_windows_*.syso
+          echo "WINRES=已注入图标与版本 $VER" >> "$GITHUB_STEP_SUMMARY"
+
       - name: 构建
         run: |
           go version

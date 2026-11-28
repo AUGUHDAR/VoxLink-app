@@ -27,6 +27,7 @@ const (
 	bridgeIdleTimeout = 30 * time.Second
 	bridgeDialWindow  = 10 * time.Second
 	bridgeDialRetry   = 1 * time.Second
+	bridgeDialFirst   = 100 * time.Millisecond
 	bridgeDialTimeout = 2 * time.Second
 
 	// relayBufferSize 模组 RelayBridge.RELAY_BUFFER_SIZE
@@ -571,9 +572,12 @@ func startHostLazyBridgeOnStream(stream *bridgeStream, hostPort int, logf func(l
 	}()
 }
 
-// bDialLocalMC 拨号本地 MC 端口，失败每 1s 重试，总窗口 10s。
+// bDialLocalMC 拨号本地 MC 端口，失败退避重试，总窗口 10s。
+// 前密后疏（100/200/400/800/1000...）：开世界竞态多数在前几百毫秒内解决，
+// 固定 1s 会让首次就绪发现最多晚 1s（模组 P2PBridge.mcRetryDelayMs 同口径）。
 func bDialLocalMC(hostPort int, stream *bridgeStream, logf func(level, msg string)) net.Conn {
 	deadline := time.Now().Add(bridgeDialWindow)
+	attempt := 0
 	for {
 		d := bridgeDialTimeout
 		if remain := time.Until(deadline); remain < d {
@@ -589,18 +593,36 @@ func bDialLocalMC(hostPort int, stream *bridgeStream, logf func(level, msg strin
 			}
 			return conn
 		}
+		attempt++
+		delay := bridgeDialRetryDelayMs(attempt)
 		if logf != nil {
-			logf("warn", "host 桥：连接本地 MC 端口失败，稍后重试")
+			logf("warn", "host 桥：连接本地 MC 端口失败，"+delay.String()+" 后重试")
 		}
-		if time.Now().Add(bridgeDialRetry).After(deadline) {
+		if time.Now().Add(delay).After(deadline) {
 			return nil
 		}
 		select {
 		case <-stream.done:
 			return nil
-		case <-time.After(bridgeDialRetry):
+		case <-time.After(delay):
 		}
 	}
+}
+
+// bridgeDialRetryDelayMs 第 n 次(1起)重试前等待：100/200/400/800/1000 封顶。
+func bridgeDialRetryDelayMs(attempt int) time.Duration {
+	shift := attempt - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 4 {
+		shift = 4
+	}
+	d := bridgeDialFirst << uint(shift)
+	if d > bridgeDialRetry {
+		d = bridgeDialRetry
+	}
+	return d
 }
 
 // pump 双向搬运：TCP → 隧道、隧道 → TCP。任一方向出错即双向退出，

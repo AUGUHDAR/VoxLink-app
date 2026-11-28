@@ -26,6 +26,8 @@ import (
 	"time"
 )
 
+const logUploadBuildKind = "cli"
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -84,6 +86,10 @@ func run(args []string) int {
 	sink := newStdoutSink(*events == "ndjson")
 	app.AttachSink(sink, nil) // CLI 版无图形层：工单附件一律用 --files 给路径
 	app.Init()
+	if cmd.Path != "ui serve" {
+		app.openLogFiles(false)
+	}
+	defer app.logUploadOnExit()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

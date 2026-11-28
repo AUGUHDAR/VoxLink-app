@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VoxLink</string>
+    <string name="notif_channel">联机引擎</string>
+    <string name="notif_title">VoxLink 运行中</string>
+    <string name="notif_text">点按回到应用；断开请用通知里的按钮</string>
+    <string name="notif_stop">断开并退出</string>
+    <string name="engine_slow">联机引擎启动比预期慢。请下拉通知检查引擎是否在运行，或稍后重开应用。</string>
+    <string name="notif_overlay">VoxLink 悬浮窗</string>
+</resources>

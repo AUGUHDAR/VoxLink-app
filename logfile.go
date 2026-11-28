@@ -6,9 +6,7 @@
 //   - LogUploader 读 latest.log 尾部上传（本端 logupload.go 的 logUploadLogPath）
 //   - FeedbackUploader 收录 latest.log + debug.log 作附件（本端 feedback.go 的日志目录枚举）
 //
-// App 侧没有 log4j：不补这一层，这两个功能永远走"文件缺失"分支（读到 0 字节、静默 skip）。
-// a.netLog 是本端唯一的日志出口（177 个调用点，modSyncLog / logUploadLog 也都汇到它），
-// 在这一个点写文件即等于全量覆盖。
+// App 侧没有 log4j，由 a.netLog 统一写入这两个文件。
 //
 // 每次写都 open-append-close 而不是常开句柄：常开句柄在 Windows 上会挡住同目录的
 // 外部改写与测试的 TempDir 清理，而本端的日志量（一场连接几千行）用不起也犯不着缓冲。

@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "An admin replied to your message. View it now?",
   "voxlink.app.ticket.notice_count": "%s ticket(s) have new replies",
   "voxlink.app.ticket.notice_later": "Later",
-  "voxlink.app.ticket.notice_view": "View"
+  "voxlink.app.ticket.notice_view": "View",
+  "voxlink.app.nav.join": "Join",
+  "voxlink.app.nav.create": "Create",
+  "voxlink.app.nav.me": "Me",
+  "voxlink.mobile.launcher_hint": "Add a server in your launcher (FCL / Pojav etc.) with the address above",
+  "voxlink.mobile.instance_dir": "Game instance directory",
+  "voxlink.mobile.storage_desc": "Picking a launcher instance directory needs \"All files access\". If your game directory is under Android/data, move it to shared storage in the launcher settings",
+  "voxlink.mobile.storage_btn": "Grant access",
+  "voxlink.mobile.dir_empty": "This folder is empty",
+  "voxlink.mobile.dir_pick": "Choose folder",
+  "voxlink.mobile.dir_pick_here": "Use this folder",
+  "voxlink.mobile.update_github": "Check GitHub Releases for updates"
 }

@@ -1,0 +1,32 @@
+{
+  "RT_GROUP_ICON": {
+    "APP": {
+      "0000": ["icon_256.png", "icon_128.png", "icon_64.png", "icon_48.png", "icon_32.png", "icon_16.png"]
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": "../build/windows/wails.exe.manifest"
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "0.0.0.0",
+          "product_version": "0.0.0.0"
+        },
+        "info": {
+          "0409": {
+            "CompanyName": "VoxLink",
+            "FileDescription": "VoxLink",
+            "InternalName": "VoxLink",
+            "LegalCopyright": "Copyright 2026 VoxLink",
+            "OriginalFilename": "VoxLink.exe",
+            "ProductName": "VoxLink"
+          }
+        }
+      }
+    }
+  }
+}

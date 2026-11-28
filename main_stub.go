@@ -12,6 +12,8 @@ import (
 	"os"
 )
 
+const logUploadBuildKind = "app"
+
 func main() {
 	fmt.Fprintln(os.Stderr, "VoxLink 需要指定构建哪个版本：")
 	fmt.Fprintln(os.Stderr, "  UI 版: go build -tags \"desktop,production\" -ldflags \"-s -w -H windowsgui\" -o VoxLink-UI.exe .")

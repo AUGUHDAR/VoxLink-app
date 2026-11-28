@@ -2,8 +2,10 @@
 # 本仓库根 = 应用端工程本体；CLI 版与 UI 版同源，靠构建标签分流。
 
 # 构建产物（build/ 目录本身是源码：wails 的图标、manifest、info.json 必须入库）
+# winres/ 同理（icon_*.png + winres.json 是资源源）；它产出的 *.syso 带版本号，每版都变，不入库。
 build/bin/
 /dist/
+*.syso
 *.exe
 *.exe~
 *.dll

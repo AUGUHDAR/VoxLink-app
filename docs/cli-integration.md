@@ -124,3 +124,97 @@ voxlink-cli room update --name 新名                          # → NO_SESSION
   `stun_probe_done nat=…`（或 `net stun` 之后的 `room create` 日志）。
 - `net ports`：只列 **MC 的 java 进程**在监听的端口（按命令行特征识别），别的程序占着 25565 不会出现在这里。
 
+
+---
+
+# Android 启动器适配（v1.0.3+）
+
+安卓产物是**同一个二进制**，两种放法任选：
+
+| 产物 | 用途 |
+|---|---|
+| `VoxLink-CLI-android-arm64-vX.Y.Z` | 独立可执行（Termux / 启动器私有目录） |
+| `VoxLink-CLI-android-armv7a-vX.Y.Z` | 32 位设备（NDK clang 外部链接构建） |
+| APK 内 `lib/arm64-v8a/libvoxlink.so` | 与 arm64 产物**逐字节相同**（可校验 SHA-256） |
+
+## 一、同 UID 直读：启动器最省事的一条路
+
+**启动器 exec 本引擎 → 引擎继承启动器的 UID → 直接 `os.ReadDir` 启动器自己的游戏目录，
+零权限、零弹窗，ModSync 完整可用。**
+
+这是安卓上唯一不需要「所有文件访问」权限就能读到 `Android/data/<包名>/` 的做法，
+因为那个目录的隔离是按 UID 做的，不是按路径。所以推荐启动器把二进制放进自己的
+`nativeLibraryDir`（`lib/xxx.so` 会被系统解压到可执行位）或私有目录，然后：
+
+```java
+ProcessBuilder pb = new ProcessBuilder(
+    new File(getApplicationInfo().nativeLibraryDir, "libvoxlink.so").getAbsolutePath(),
+    "room", "join", "--code", "ABC123", "--events", "ndjson", "--timeout", "0");
+pb.environment().put("VOXLINK_HOME", getFilesDir().getAbsolutePath());
+pb.environment().put("VOXLINK_EXT_ROOT", Environment.getExternalStorageDirectory().getAbsolutePath());
+pb.environment().put("VOXLINK_MODS_DIR", myMinecraftDir + "/mods");  // 可选：直接指定
+pb.redirectErrorStream(true);
+Process p = pb.start();
+```
+
+拿地址给 MC：读 `conn:state` 事件里的 `address`（`127.0.0.1:<随机端口>`），
+把它塞进启动器自己的"服务器地址"字段即可，**不用等打洞完成才读，事件会持续推送**。
+
+## 二、环境变量
+
+| 变量 | 含义 | 缺省行为 |
+|---|---|---|
+| `VOXLINK_HOME` | 设置/日志/工单/ModSync 配置根目录 | 桌面沿用 `os.UserConfigDir()`；**安卓必须传**（系统不给该 API） |
+| `VOXLINK_EXT_ROOT` | 公共存储根（目录浏览与实例候选的边界） | 空=不启用公共存储探测 |
+| `VOXLINK_MODS_DIR` | 直接指定 mods 目录（跳过探测） | 按启动器惯例目录依次探测 |
+
+## 三、权限与路径注意
+
+- **`/proc/net` 按 UID 隔离**：`net ports`（自动探测 MC 端口）在安卓上返回
+  `DETECT_FAILED`，这是设计行为。启动器应当自己知道本地端口（FCL"对局域网开放"会给端口），
+  `--port` 直接传。
+- 自更新在安卓上不生效（`CheckUpdate` 只返回提示文字），升级由启动器/应用商店负责。
+- 若游戏目录在 `Android/data` 下且**不是**启动器自己的 UID（例如用户用别的文件管理器），
+  引擎读不到——此时 UI 会提示把游戏目录改到公共存储，或改用 `VOXLINK_MODS_DIR` 显式指定。
+- 二进制必须是 **PIE**（本产物已是 `ELF ... pie executable, interpreter /system/bin/linker64`），
+  `chmod +x` 后可直接执行；不要在外部存储目录里执行（Android 10+ 禁止）。
+
+## 四、APK 与 CLI 的关系
+
+APK 是本仓库官方壳（WebView + 前台服务），它自己也 exec 同一个 `libvoxlink.so`。
+启动器**不需要**依赖 APK 安装：把二进制内置进自己的包里即可，两者互不冲突
+（同一台设备可同时装，各自独立的 UID 与房间）。
+
+## 五、自检清单
+
+```bash
+# 二进制架构与可执行性
+file VoxLink-CLI-android-arm64-v1.0.3       # → ELF 64-bit LSB pie executable, ARM aarch64
+
+# 与本机 APK 内的引擎是否同一份
+sha256sum VoxLink-CLI-android-arm64-v1.0.3
+unzip -p VoxLink-App-android-v1.0.3.apk lib/arm64-v8a/libvoxlink.so | sha256sum
+```
+
+## 六、游戏内悬浮窗（APK 独有）
+
+玩家在 MC（FCL / Pojav 等全屏界面）里时，**不需要切出游戏**就能操作房间：
+
+| 形态 | 行为 |
+|---|---|
+| 应用在前台 | 悬浮窗**不显示**（避免盖住自己的界面） |
+| 切出应用（进 MC） | 浮出贴边小球（官方 logo，右上角状态点：灰=未连接/绿=已连通/黄=连接中/红=失败） |
+| 点小球 | 展开面板：**建房** / **加房** 直接就地发起；已在房里则显示房号 + `127.0.0.1:端口`（点按复制）+ 离开房间 |
+| 拖动小球 | 可拖到任意位置，松手自动吸附最近边缘 |
+| 收起 | 面板右上角「收起」或再点面板外区域 |
+
+权限与行为：
+
+- 需要 **`SYSTEM_ALERT_WINDOW`（显示在其他应用上层）**，在应用内「设置 → 游戏内悬浮窗 → 去授权」跳系统设置授予。
+- 悬浮窗是独立的前台服务（`specialUse` 类型），与引擎服务分开；关掉悬浮窗不影响房间连接。
+- 面板输入时会让窗口临时可聚焦以弹出输入法，收表单后立即交还焦点——**不会抢 MC 的按键**。
+- 空白区域一律不消费触摸（面板外的 MC 操作照常可用）。
+
+启动器若想自己做类似 UI，可以直接复用 `/api/GetSessionState`、`/api/GetConnState`、
+`/api/CreateRoom`、`/api/JoinRoom`、`/api/LeaveRoom` 这几条（信封与桌面绑定面一致）。
+`conn:state` 是推送事件，需要快照时用 `GetConnState`（返回最近一次的 phase/status/address）。

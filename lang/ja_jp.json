@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "管理者があなたのメッセージに返信しました。確認しますか？",
   "voxlink.app.ticket.notice_count": "%s 件のチケットに新着返信があります",
   "voxlink.app.ticket.notice_later": "あとで",
-  "voxlink.app.ticket.notice_view": "確認"
+  "voxlink.app.ticket.notice_view": "確認",
+  "voxlink.app.nav.join": "参加",
+  "voxlink.app.nav.create": "開催",
+  "voxlink.app.nav.me": "マイ",
+  "voxlink.mobile.launcher_hint": "ランチャー（FCL / Pojav など）でサーバーを追加し、上のアドレスを入力してください",
+  "voxlink.mobile.instance_dir": "ゲームインスタンスのディレクトリ",
+  "voxlink.mobile.storage_desc": "ランチャーのインスタンスディレクトリを選択するには「すべてのファイルへのアクセス」権限が必要です。ゲームディレクトリが Android/data 配下にある場合は、ランチャー設定で共有ストレージへ移動してください",
+  "voxlink.mobile.storage_btn": "権限を許可",
+  "voxlink.mobile.dir_empty": "このフォルダは空です",
+  "voxlink.mobile.dir_pick": "フォルダを選択",
+  "voxlink.mobile.dir_pick_here": "このフォルダにする",
+  "voxlink.mobile.update_github": "GitHub Releases で最新版を確認してください"
 }

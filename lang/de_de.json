@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "Ein Admin hat auf deine Nachricht geantwortet. Jetzt ansehen?",
   "voxlink.app.ticket.notice_count": "%s Ticket(s) haben neue Antworten",
   "voxlink.app.ticket.notice_later": "Später",
-  "voxlink.app.ticket.notice_view": "Ansehen"
+  "voxlink.app.ticket.notice_view": "Ansehen",
+  "voxlink.app.nav.join": "Beitreten",
+  "voxlink.app.nav.create": "Erstellen",
+  "voxlink.app.nav.me": "Ich",
+  "voxlink.mobile.launcher_hint": "Füge in deinem Launcher (FCL / Pojav usw.) einen Server mit der obigen Adresse hinzu",
+  "voxlink.mobile.instance_dir": "Spielinstanz-Ordner",
+  "voxlink.mobile.storage_desc": "Zum Wählen des Instanz-Ordners wird „Alle Dateien zugreifen“ benötigt. Liegt das Spiel unter Android/data, verschiebe es in den Launcher-Einstellungen in den gemeinsamen Speicher",
+  "voxlink.mobile.storage_btn": "Zugriff erteilen",
+  "voxlink.mobile.dir_empty": "Dieser Ordner ist leer",
+  "voxlink.mobile.dir_pick": "Ordner wählen",
+  "voxlink.mobile.dir_pick_here": "Diesen Ordner nehmen",
+  "voxlink.mobile.update_github": "Neue Versionen findest du auf GitHub Releases"
 }

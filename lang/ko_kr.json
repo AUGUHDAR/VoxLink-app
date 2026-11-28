@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "관리자가 메시지에 답장했습니다. 확인할까요?",
   "voxlink.app.ticket.notice_count": "%s개 티켓에 새 답장이 있습니다",
   "voxlink.app.ticket.notice_later": "나중에",
-  "voxlink.app.ticket.notice_view": "확인"
+  "voxlink.app.ticket.notice_view": "확인",
+  "voxlink.app.nav.join": "참가",
+  "voxlink.app.nav.create": "개설",
+  "voxlink.app.nav.me": "내 정보",
+  "voxlink.mobile.launcher_hint": "런처(FCL, Pojav 등)에서 서버를 추가하고 위 주소를 입력하세요",
+  "voxlink.mobile.instance_dir": "게임 인스턴스 디렉터리",
+  "voxlink.mobile.storage_desc": "런처 인스턴스 디렉터리를 선택하려면 \"모든 파일 접근\" 권한이 필요합니다. 게임 디렉터리가 Android/data 아래 있다면 런처 설정에서 공유 저장소로 옮겨 주세요",
+  "voxlink.mobile.storage_btn": "권한 허용",
+  "voxlink.mobile.dir_empty": "이 폴더는 비어 있습니다",
+  "voxlink.mobile.dir_pick": "폴더 선택",
+  "voxlink.mobile.dir_pick_here": "이 폴더로 결정",
+  "voxlink.mobile.update_github": "GitHub Releases에서 새 버전을 확인하세요"
 }

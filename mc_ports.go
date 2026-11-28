@@ -15,6 +15,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,9 @@ const mcCmdTimeout = 20 * time.Second
 const (
 	mcMaxResult = 3 // 最多返回端口数
 )
+
+// errMcPortsUnsupported 当前平台没有跨进程探测能力（安卓 /proc/net 隔离）。
+var errMcPortsUnsupported = fmt.Errorf("当前平台不支持自动探测游戏端口，请手动填写")
 
 // mcProcEntry 一次 MC 进程检测的进程条目（中间结构）。
 type mcProcEntry struct {
@@ -275,6 +279,11 @@ func netstatListening() ([]netstatEntry, error) {
 }
 
 func detectMcPorts() ([]mcPortEntry, error) {
+	// 安卓 10+ /proc/net 按 UID 隔离，跨进程探测天然不可行：
+	// 返回"不支持"，UI 走手动填端口（FCL 对局域网开放的端口）。
+	if runtime.GOOS == "android" {
+		return nil, errMcPortsUnsupported
+	}
 	procs, err := listJavaProcesses()
 	if err != nil {
 		return nil, fmt.Errorf("枚举 java 进程失败: %w", err)

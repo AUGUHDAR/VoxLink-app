@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "管理員回覆咗你嘅訊息，睇唔睇",
   "voxlink.app.ticket.notice_count": "有 %s 個工單收到新回覆",
   "voxlink.app.ticket.notice_later": "遲啲",
-  "voxlink.app.ticket.notice_view": "查看"
+  "voxlink.app.ticket.notice_view": "查看",
+  "voxlink.app.nav.join": "加房",
+  "voxlink.app.nav.create": "開房",
+  "voxlink.app.nav.me": "我的",
+  "voxlink.mobile.launcher_hint": "喺啟動器（FCL / Pojav 等）加入伺服器，地址填上面呢個就行",
+  "voxlink.mobile.instance_dir": "遊戲實例目錄",
+  "voxlink.mobile.storage_desc": "揀啟動器嘅實例目錄需要「所有檔案存取」權限；如果目錄喺 Android/data 下面，請喺啟動器入面將遊戲目錄改去公共儲存空間",
+  "voxlink.mobile.storage_btn": "去授權",
+  "voxlink.mobile.dir_empty": "呢個目錄係空嘅",
+  "voxlink.mobile.dir_pick": "揀目錄",
+  "voxlink.mobile.dir_pick_here": "就揀呢個目錄",
+  "voxlink.mobile.update_github": "請去 GitHub Releases 睇新版本"
 }

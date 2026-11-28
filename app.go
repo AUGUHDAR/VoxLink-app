@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	appVersion       = "1.0.2"
+	appVersion       = "1.0.3"
 	defaultServerURL = "https://link.voxdev.top"
 	// clientProtocolVersion 是信令体里的客户端协议号，模组在 SignalingClient.java:199/284
 	// 两处硬编码发 7（语义即 ProtocolNegotiator.PROTOCOL_VERSION_7），服务端用 ">0" 当
@@ -149,6 +149,9 @@ type App struct {
 
 	// update 自动更新状态（下载进度/最近一次检查结果）
 	update updateState
+	// lastConnState 最近一次 conn:state 载荷快照（供 GetConnState 查询；
+	// 事件是推的，HTTP/悬浮窗只能查快照）
+	lastConnState map[string]any
 	// quit 退出钩子，由 UI 入口层注入（更新完成后要主动关窗退出）
 	quit func()
 }
@@ -173,6 +176,13 @@ func NewApp() *App {
 // Init 加载持久化设置，由 UI 版 startup 或 CLI 版入口在拿到 sink 之后调用。
 func (a *App) Init() {
 	a.loadSettings()
+	a.mu.Lock()
+	enabled := true
+	if a.settings.LogUploadEnabled != nil {
+		enabled = *a.settings.LogUploadEnabled
+	}
+	a.mu.Unlock()
+	logUploadEnabled.Store(enabled)
 }
 
 // Shutdown 停掉当前会话并通知服务端。
@@ -183,6 +193,7 @@ func (a *App) Init() {
 // leaveInternal 会 bump 加入代数、拆引擎、后台补发 /room/leave，并跑 sessionStopped
 // （撤 UPnP 映射 + 日志上传 disarm）。
 func (a *App) Shutdown() {
+	a.logUploadOnExit()
 	a.leaveInternal()
 	upnpStop() // UPnPManager.stop()：停续租调度器并清空登记表（模组在客户端卸载时同调用）
 }
@@ -496,7 +507,7 @@ func parseParams(jsonStr string, out any) error {
 
 // ==================== 绑定方法（前端契约，勿改签名） ====================
 
-// GetSettings 返回 {serverUrl, theme, version, clientTag}。serverUrl 恒为默认（应用内不可改）。
+// GetSettings 返回服务端、主题、版本、标签与日志上传开关。serverUrl 恒为默认（应用内不可改）。
 // clientTag 为启动器/用户来源标记（上报服务端供后台展示），默认空 = 不上报。
 func (a *App) GetSettings() string {
 	a.mu.Lock()
@@ -508,30 +519,32 @@ func (a *App) GetSettings() string {
 		language = "auto"
 	}
 	return wrapOK(map[string]any{
-		"serverUrl":    defaultServerURL,
-		"theme":        theme,
-		"language":     language,
-		"languages":    availableLangs(),
-		"version":      appVersion,
-		"clientTag":    clientTag,
-		"relayEnabled": a.relayEnabled(),
-		"autoUPnP":     a.autoUPnPEnabled(),
-		"autoUpdate":   a.autoUpdateEnabled(),
+		"serverUrl":        defaultServerURL,
+		"theme":            theme,
+		"language":         language,
+		"languages":        availableLangs(),
+		"version":          appVersion,
+		"clientTag":        clientTag,
+		"relayEnabled":     a.relayEnabled(),
+		"autoUPnP":         a.autoUPnPEnabled(),
+		"autoUpdate":       a.autoUpdateEnabled(),
+		"logUploadEnabled": logUploadEnabled.Load(),
 	})
 }
 
-// SaveSettings 保存 {theme?, clientTag?}（参数里的 serverUrl 一律忽略）并返回同 GetSettings。
+// SaveSettings 保存界面与日志上传设置（参数里的 serverUrl 一律忽略）并返回同 GetSettings。
 // clientTag 用指针区分"未提供"与"显式清空"；入库前按服务端同款规则归一
 // （小写+trim，不匹配 ^[a-z0-9_-]{1,32}$ 一律丢空，对齐 server-go/roommanager.go:410-413 的"丢弃不拒绝"）。
 func (a *App) SaveSettings(settingsJSON string) string {
 	var req struct {
-		ServerURL    string  `json:"serverUrl"` // 忽略（收到也不应用）
-		Theme        string  `json:"theme"`
-		ClientTag    *string `json:"clientTag"`
-		RelayEnabled *bool   `json:"relayEnabled"`
-		AutoUPnP     *bool   `json:"autoUPnP"`
-		AutoUpdate   *bool   `json:"autoUpdate"`
-		Language     string  `json:"language"`
+		ServerURL        string  `json:"serverUrl"` // 忽略（收到也不应用）
+		Theme            string  `json:"theme"`
+		ClientTag        *string `json:"clientTag"`
+		RelayEnabled     *bool   `json:"relayEnabled"`
+		AutoUPnP         *bool   `json:"autoUPnP"`
+		AutoUpdate       *bool   `json:"autoUpdate"`
+		LogUploadEnabled *bool   `json:"logUploadEnabled"`
+		Language         string  `json:"language"`
 	}
 	if err := parseParams(settingsJSON, &req); err != nil {
 		return wrapErr("INVALID_PARAMS", err.Error())
@@ -574,6 +587,10 @@ func (a *App) SaveSettings(settingsJSON string) string {
 	if req.AutoUpdate != nil {
 		a.settings.AutoUpdate = req.AutoUpdate
 	}
+	if req.LogUploadEnabled != nil {
+		a.settings.LogUploadEnabled = req.LogUploadEnabled
+		logUploadEnabled.Store(*req.LogUploadEnabled)
+	}
 	a.mu.Unlock()
 
 	if err := a.saveSettings(); err != nil {
@@ -607,8 +624,8 @@ func (a *App) ListRooms(queryJSON string) string {
 		Category string `json:"category"`
 		Loader   string `json:"loader"`
 		// Source 来源筛选：""=全部 / "voxlink"（排除互通房）/ "happylink"（只看互通房）
-		Source   string `json:"source"`
-		Search   string `json:"search"`
+		Source string `json:"source"`
+		Search string `json:"search"`
 	}
 	if err := parseParams(queryJSON, &req); err != nil {
 		return wrapErr("INVALID_PARAMS", err.Error())
@@ -621,8 +638,8 @@ func (a *App) ListRooms(queryJSON string) string {
 	}
 
 	query := url.Values{
-		"page":       {strconv.Itoa(req.Page)},
-		"size":       {strconv.Itoa(req.Size)},
+		"page": {strconv.Itoa(req.Page)},
+		"size": {strconv.Itoa(req.Size)},
 		// 应用端按 app 身份拉列表：服务端据此放行互通房（showHL 在 clientType=app 时恒真），
 		// 并且 mod 房照样全收——写死 "mod" 会让本端看不到 Happy Link 房与互通融合房。
 		"clientType": {"app"},
@@ -1033,6 +1050,7 @@ func (a *App) JoinRoom(reqJSON string) string {
 	applyFedJoinPayload(room) // join 回包里的 fedAddress/source（RoomManager.java:766-771）
 	sessionStarted = true
 	a.startSession(req.Code, data.ClientToken, false, room, data.ClientID)
+	a.logUploadReportStatus() // 加入成功后服务端已见证房客 IP，补登记上传开关
 	a.connectFedIfHappyLink() // HL 房：不打洞不走中继，直接 TCP 转中继（RoomManager.java:827-830）
 
 	return wrapOK(map[string]any{

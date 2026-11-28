@@ -1,8 +1,7 @@
 package main
 
 // session_wiring.go — 建房 / 加入 / 退出这三个时刻把外围模块接上。
-// 模组在这些位置是直接调用而不是可选路径，本端此前只落了模块没落调用点，
-// 结果是 UPnP 端口映射、STUN 精探、日志上传样本全都"有代码没流量"。
+// 模组在这些位置是直接调用而不是可选路径，本端在同一生命周期接入外围模块。
 //
 // 调用点对照（fabric/1.20_1.20.1 权威模板）：
 //   RoomManager.java:164-256  createRoom 的后台任务：autoUPnP 映射 → StunProbe.probeAsync → setNatType → updateRoom

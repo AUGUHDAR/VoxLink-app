@@ -253,6 +253,15 @@ func (a *App) autoUpdateEnabled() bool {
 
 // CheckUpdate 手动/开机检查：返回 updateInfo 信封。
 func (a *App) CheckUpdate() string {
+	// 安卓构建不发布 VoxLink-UI-android-* 资产，也无自更新换身能力：
+	// 直接告诉用户去 GitHub，不走下载/替换链路。
+	if runtime.GOOS == "android" {
+		return wrapOK(updateInfo{
+			Current:   appVersion,
+			CheckedAt: time.Now().Unix(),
+			Error:     "安卓版请在 GitHub Releases 检查新版本",
+		})
+	}
 	a.update.mu.Lock()
 	if a.update.checking {
 		a.update.mu.Unlock()

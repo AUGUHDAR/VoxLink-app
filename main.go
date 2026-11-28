@@ -18,6 +18,8 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+const logUploadBuildKind = "app"
+
 func main() {
 	app := NewApp()
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 自适应图标背景：品牌蓝底，与 ic_launcher_foreground 的白色/蓝色笔画配套 -->
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>

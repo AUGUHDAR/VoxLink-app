@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "Un admin a répondu à votre message. Voir maintenant ?",
   "voxlink.app.ticket.notice_count": "%s ticket(s) ont de nouvelles réponses",
   "voxlink.app.ticket.notice_later": "Plus tard",
-  "voxlink.app.ticket.notice_view": "Voir"
+  "voxlink.app.ticket.notice_view": "Voir",
+  "voxlink.app.nav.join": "Rejoindre",
+  "voxlink.app.nav.create": "Créer",
+  "voxlink.app.nav.me": "Moi",
+  "voxlink.mobile.launcher_hint": "Ajoutez un serveur dans votre launcher (FCL / Pojav etc.) avec l'adresse ci-dessus",
+  "voxlink.mobile.instance_dir": "Dossier de l'instance de jeu",
+  "voxlink.mobile.storage_desc": "Choisir le dossier d'instance du launcher nécessite l'accès « à tous les fichiers ». Si votre dossier de jeu est dans Android/data, déplacez-le vers le stockage partagé depuis le launcher",
+  "voxlink.mobile.storage_btn": "Accorder l'accès",
+  "voxlink.mobile.dir_empty": "Ce dossier est vide",
+  "voxlink.mobile.dir_pick": "Choisir un dossier",
+  "voxlink.mobile.dir_pick_here": "Utiliser ce dossier",
+  "voxlink.mobile.update_github": "Consultez GitHub Releases pour les nouveautés"
 }

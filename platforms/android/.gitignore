@@ -1,0 +1,8 @@
+# 本地构建产物与密钥
+build/
+app/build/
+local.properties
+keystore/
+keystore.properties
+.gradle/
+app/src/main/jniLibs/

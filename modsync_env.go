@@ -356,6 +356,21 @@ func modSyncDetectDefaultInstance() (modSyncInstance, bool) {
 	if disableDefaultInstanceDetect {
 		return modSyncInstance{}, false
 	}
+	// ⓪ 宿主显式指定（安卓启动器 exec 本引擎时最可靠：它自己的目录布局它最清楚）
+	if dir := voxlinkModsDirOverride(); dir != "" {
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			loader, version := modSyncInferFromModsDir(dir)
+			if loader == "" {
+				loader = modSyncDefaultLoader
+			}
+			return modSyncInstance{
+				Name:        "env",
+				Loader:      loader,
+				GameVersion: version,
+				ModsDir:     dir,
+			}, true
+		}
+	}
 	// ① 隔离实例优先
 	if ins, ok := modSyncDetectIsolatedInstance(); ok {
 		loader, version := modSyncInferFromModsDir(ins.ModsDir)
@@ -755,6 +770,20 @@ func modSyncDefaultModsDirCandidates() []string {
 		if home != "" {
 			out = append(out, filepath.Join(home, "Library", "Application Support", "minecraft", "mods"))
 			out = append(out, filepath.Join(home, ".minecraft", "mods"))
+		}
+	case "android":
+		// 安卓：公共存储根由壳注入（VOXLINK_EXT_ROOT）。启动器把游戏放公共目录时可直接命中；
+		// 放启动器私有 Android/data 时仅当启动器 exec 本引擎（同 UID）才可读，stat 失败自然跳过。
+		if ext := voxlinkExtRoot(); ext != "" {
+			out = append(out, filepath.Join(ext, ".minecraft", "mods"))
+			for _, pkg := range []string{
+				"net.kdt.pojavlaunch",       // PojavLauncher
+				"com.tungsten.fcl",          // Fold Craft Launcher
+				"com.movtery.zalithlauncher", // Zalith Launcher
+			} {
+				out = append(out, filepath.Join(ext, "Android", "data", pkg, "files", ".minecraft", "mods"))
+			}
+			out = append(out, filepath.Join(ext, "games", "PojavLauncher", ".minecraft", "mods"))
 		}
 	default:
 		if home != "" {

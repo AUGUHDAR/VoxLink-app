@@ -30,6 +30,8 @@ type appSettings struct {
 	Language string `json:"language"`
 	// AutoUpdate 自动更新检测开关（默认开）。关掉后开机不查，设置页手动检查仍可用。
 	AutoUpdate *bool `json:"autoUpdate"`
+	// LogUploadEnabled 打洞失败日志自动上传开关，默认开启并可持久关闭。
+	LogUploadEnabled *bool `json:"logUploadEnabled"`
 	// UpdatePromptAt 上次更新提示的玩家选择："later"=下次启动再提醒，空=从未提示（开机照常查）。
 	UpdatePromptAt string `json:"updatePromptAt"`
 }
@@ -37,12 +39,13 @@ type appSettings struct {
 func defaultSettings() appSettings {
 	on := true
 	return appSettings{
-		ServerURL:    defaultServerURL,
-		Theme:        "light",
-		ClientTag:    "",
-		RelayEnabled: &on,
-		AutoUpdate:   &on,
-		Language:     "auto",
+		ServerURL:        defaultServerURL,
+		Theme:            "light",
+		ClientTag:        "",
+		RelayEnabled:     &on,
+		AutoUpdate:       &on,
+		LogUploadEnabled: &on,
+		Language:         "auto",
 	}
 }
 
@@ -56,8 +59,12 @@ func (a *App) relayEnabled() bool {
 	return *a.settings.RelayEnabled
 }
 
-// defaultSettingsPath 返回设置文件路径（基于 os.UserConfigDir，Windows 即 %APPDATA%）。
+// defaultSettingsPath 返回设置文件路径。
+// VOXLINK_HOME 有值时（安卓壳注入）以其为家目录；否则沿用 os.UserConfigDir（Windows 即 %APPDATA%）。
 func defaultSettingsPath() string {
+	if home := voxlinkHomeOverride(); home != "" {
+		return filepath.Join(home, "settings.json")
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		// 兜底：用户目录下

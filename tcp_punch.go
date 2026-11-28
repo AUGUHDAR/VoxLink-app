@@ -254,13 +254,19 @@ func (e *connEngine) onTcpPunchSocket(conn net.Conn, isHost bool, peerID string)
 		// （对齐 bridge.go bDialLocalMC 的窗口纪律，而不是一拒即弃活打洞连接）
 		var local net.Conn
 		dl := time.Now().Add(bridgeDialWindow)
+		attempt := 0
 		for time.Now().Before(dl) {
 			c, derr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", mcPort), bridgeDialTimeout)
 			if derr == nil {
 				local = c
 				break
 			}
-			time.Sleep(bridgeDialRetry)
+			attempt++
+			delay := bridgeDialRetryDelayMs(attempt)
+			if time.Now().Add(delay).After(dl) {
+				break
+			}
+			time.Sleep(delay)
 		}
 		if local == nil {
 			_ = conn.Close()

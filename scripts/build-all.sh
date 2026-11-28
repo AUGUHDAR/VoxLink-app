@@ -18,6 +18,21 @@ cli_ext() { [ "$1" = "windows" ] && echo ".exe" || echo ""; }
 
 mb() { awk -v b="$1" 'BEGIN{printf "%.2f", b/1048576}'; }
 
+# Windows 资源（图标 + manifest + 版本信息）：go build 不会读 build/ 目录，
+# 只认链接期的 .syso。缺这一步产出的 exe 就是无图标的通用可执行文件。
+gen_winres() { # <arch>
+  if ! command -v go-winres >/dev/null 2>&1; then
+    echo "  安装 go-winres…"
+    go install github.com/tc-hib/go-winres@latest
+  fi
+  go-winres make --in winres/winres.json --arch "$1" --out rsrc \
+    --product-version "$VER" --file-version "$VER" 2>&1 | tail -2
+  [ -f "rsrc_windows_$1.syso" ] || { echo "!! rsrc_windows_$1.syso 未生成，Windows 产物会没图标"; exit 1; }
+}
+
+echo "== Windows 资源（图标/manifest/版本）=="
+gen_winres amd64
+
 echo "== CLI 版（纯 Go，交叉编译）=="
 for t in windows/amd64 linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
   os=${t%/*}; arch=${t#*/}

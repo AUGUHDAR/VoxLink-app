@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "رد المشرف على رسالتك. هل تريد عرضها؟",
   "voxlink.app.ticket.notice_count": "%s تذكرة لديها ردود جديدة",
   "voxlink.app.ticket.notice_later": "لاحقًا",
-  "voxlink.app.ticket.notice_view": "عرض"
+  "voxlink.app.ticket.notice_view": "عرض",
+  "voxlink.app.nav.join": "انضمام",
+  "voxlink.app.nav.create": "إنشاء",
+  "voxlink.app.nav.me": "حسابي",
+  "voxlink.mobile.launcher_hint": "أضف خادماً في المشغّل (FCL / Pojav وغيرهما) بالعنوان أعلاه",
+  "voxlink.mobile.instance_dir": "مجلد نسخة اللعبة",
+  "voxlink.mobile.storage_desc": "اختيار مجلد النسخة يتطلب إذن \"الوصول إلى كل الملفات\". إذا كانت اللعبة داخل Android/data فانقلها إلى التخزين المشترك من إعدادات المشغّل",
+  "voxlink.mobile.storage_btn": "منح الإذن",
+  "voxlink.mobile.dir_empty": "هذا المجلد فارغ",
+  "voxlink.mobile.dir_pick": "اختر مجلداً",
+  "voxlink.mobile.dir_pick_here": "استخدم هذا المجلد",
+  "voxlink.mobile.update_github": "تفقّد الإصدارات الجديدة في GitHub Releases"
 }

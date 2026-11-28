@@ -37,6 +37,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,6 +105,13 @@ func logScheduler() *seqScheduler {
 var logUploadEnabled atomic.Bool
 
 func init() { logUploadEnabled.Store(true) }
+
+func logUploadClientType() string {
+	if runtime.GOOS == "android" {
+		return "app"
+	}
+	return logUploadBuildKind
+}
 
 // ---- 生命周期入口 ----
 
@@ -576,6 +584,7 @@ func (a *App) logUploadSyncBeforeExit(code string, payload []byte, cause string)
 	req.Header.Set("X-Log-Code", code)
 	req.Header.Set("X-Log-Name", playerName)
 	req.Header.Set("X-Log-Version", appVersion)
+	req.Header.Set("X-Log-Client-Type", logUploadClientType())
 	req.Header.Set("X-Log-Duration-Ms", strconv.FormatInt(durationMs, 10))
 
 	ctx, cancel := context.WithTimeout(context.Background(), logShutdownTimeout) // :463 timeout(6s)
@@ -654,10 +663,7 @@ func (a *App) logUploadReadLogTail() []byte {
 }
 
 // logUploadLogPath 本端的 logs/latest.log 等价物：<配置目录>/VoxLinkApp/logs/latest.log。
-// 模组读 Minecraft.getInstance().gameDirectory/logs/latest.log（:505）。本 App 目前不落盘日志
-// （log.Printf 只到 stderr），所以这里先把"读哪里的日志"这一件事按模组同名结构定下来：
-// 交付报告给了把 netLog 同时写入该文件的 hunk，接上后本函数一字不用改就能取到内容；
-// 没接上时行为与模组"文件缺失"分支完全一致——记 missing/skip 且不上传（:506-509）。
+// 模组读 Minecraft.getInstance().gameDirectory/logs/latest.log（:505）；本端由 netLog 落盘。
 func (a *App) logUploadLogPath() string {
 	return filepath.Join(filepath.Dir(a.settingsPath), "logs", "latest.log")
 }
@@ -758,15 +764,16 @@ func (a *App) logUploadPostBytes(ctx context.Context, route string, payload []by
 		return nil, err
 	}
 	req.ContentLength = int64(len(payload))
-	req.Header.Set("Content-Type", "application/octet-stream")             // :553
-	req.Header.Set("Accept", "application/json")                           // :554
-	req.Header.Set("User-Agent", httpUserAgent)                            // :555
-	req.Header.Set("X-VoxLink-Version", appVersion)                        // :556
-	req.Header.Set("X-Log-Sha256", sha)                                    // :557
-	req.Header.Set("X-Log-Role", role)                                     // :558
-	req.Header.Set("X-Log-Code", code)                                     // :559
-	req.Header.Set("X-Log-Name", a.logUploadPlayerName())                  // :560-562
-	req.Header.Set("X-Log-Version", appVersion)                            // :561
+	req.Header.Set("Content-Type", "application/octet-stream") // :553
+	req.Header.Set("Accept", "application/json")               // :554
+	req.Header.Set("User-Agent", httpUserAgent)                // :555
+	req.Header.Set("X-VoxLink-Version", appVersion)            // :556
+	req.Header.Set("X-Log-Sha256", sha)                        // :557
+	req.Header.Set("X-Log-Role", role)                         // :558
+	req.Header.Set("X-Log-Code", code)                         // :559
+	req.Header.Set("X-Log-Name", a.logUploadPlayerName())      // :560-562
+	req.Header.Set("X-Log-Version", appVersion)                // :561
+	req.Header.Set("X-Log-Client-Type", logUploadClientType())
 	req.Header.Set("X-Log-Duration-Ms", strconv.FormatInt(durationMs, 10)) // :562-564
 	resp, err := a.logUploadClient().Do(req)
 	if err != nil {
@@ -924,19 +931,26 @@ func logUploadLog(level, msg string) {
 // AttemptingJoinScreen.java:791/805 用 isUploadFinished() 决定要不要画那行提示）。
 func (a *App) LogUploadStatus() string {
 	return wrapOK(map[string]any{
-		"enabled":  logUploadEnabled.Load(),
-		"uploaded": logUploadIsUploadFinished(),
-		"inRoom":   a.logUploadInRoom(),
+		"enabled":    logUploadEnabled.Load(),
+		"uploaded":   logUploadIsUploadFinished(),
+		"inRoom":     a.logUploadInRoom(),
+		"clientType": logUploadClientType(),
 	})
 }
 
 // LogUploadSetEnabled 玩家开关（对应 VoxLinkConfig.java:274-278 setLogUploadEnabled
 // + LogUploadState.java:12-16 内存态；模组在 GUI 关闭后保持关闭）。
-// 只翻内存态：本端 settings.json 尚无这一项，落盘的 hunk 见交付报告（settings.go）。
 func (a *App) LogUploadSetEnabled(enabled bool) string {
-	logUploadEnabled.Store(enabled) // LogUploadState.setLogUploadEnabled
-	// 模组关开关时不会取消已在排的定时器（下次 runUpload 里判 enabled 直接 skip，:326-329），
-	// 这里同样只做"下一次上传时生效"，不回滚已排期。
+	a.mu.Lock()
+	a.settings.LogUploadEnabled = &enabled
+	a.mu.Unlock()
+	logUploadEnabled.Store(enabled)
+	if err := a.saveSettings(); err != nil {
+		return wrapErr("IO", err.Error())
+	}
+	if a.logUploadInRoom() {
+		a.logUploadReportStatus()
+	}
 	return wrapOK(map[string]any{"enabled": enabled})
 }
 

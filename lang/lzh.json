@@ -784,5 +784,16 @@
   "voxlink.app.ticket.notice_title": "吏復汝書，欲觀之乎",
   "voxlink.app.ticket.notice_count": "%s 單有新復",
   "voxlink.app.ticket.notice_later": "稍後",
-  "voxlink.app.ticket.notice_view": "觀之"
+  "voxlink.app.ticket.notice_view": "觀之",
+  "voxlink.app.nav.join": "入房",
+  "voxlink.app.nav.create": "建房",
+  "voxlink.app.nav.me": "吾",
+  "voxlink.mobile.launcher_hint": "於啟動器（FCL / Pojav 等）增設伺服器，以上方之址填之即可",
+  "voxlink.mobile.instance_dir": "戲例之目錄",
+  "voxlink.mobile.storage_desc": "擇啟動器之例目錄，需「諸檔皆可覽」之權；若目錄在 Android/data 之下，請於啟動器中移遊戲目錄於公儲之域",
+  "voxlink.mobile.storage_btn": "往而授權",
+  "voxlink.mobile.dir_empty": "此目錄空無一物",
+  "voxlink.mobile.dir_pick": "擇目錄",
+  "voxlink.mobile.dir_pick_here": "即擇此目錄",
+  "voxlink.mobile.update_github": "請往 GitHub Releases 覽新版本"
 }
