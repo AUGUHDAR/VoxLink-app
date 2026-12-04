@@ -25,7 +25,7 @@ Downloads live in [Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) (
 | | **UI build** | **CLI build** |
 |---|---|---|
 | What it is | Windowed app, click and play | Same engine, no window, made to be driven by a launcher |
-| For whom | Players | Third-party launchers (PCL, KAMUCL, HMCL…), scripts, headless boxes |
+| For whom | Players | Third-party launchers (PCL, WUHUICL, HMCL…), scripts, headless boxes |
 | Size | full | about half of the UI build |
 | Platforms | Windows / Linux / macOS / Android | Windows / Linux / macOS / Android |
 
@@ -104,7 +104,7 @@ VoxLink 的独立桌面客户端，**不需要装模组**。它为模组覆盖�
 | | **UI 版** | **CLI 版** |
 |---|---|---|
 | 是什么 | 有窗口，点开就用 | 同一套引擎，无窗口，给启动器调用 |
-| 给谁用 | 玩家 | 第三方启动器（PCL、KAMUCL、HMCL…）、脚本、无界面机器 |
+| 给谁用 | 玩家 | 第三方启动器（PCL、WUHUICL、HMCL…）、脚本、无界面机器 |
 | 体积 | 完整 | 约为 UI 版的一半 |
 | 平台 | Windows / Linux / macOS / Android | Windows / Linux / macOS / Android |
 
