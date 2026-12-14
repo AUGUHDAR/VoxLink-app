@@ -12,3 +12,10 @@
 *.ico  binary
 *.png  binary
 *.exe  binary
+
+# 语言统计：退役的 Go 实现不计入 GitHub 语言占比
+# （app/legacy-go 仅作存档，仓库实际实现是 Rust）
+app/legacy-go/** linguist-vendored
+app/legacy-go/** linguist-detectable=false
+# 老 WinRes/Wails 资源同样不计入
+app/legacy-go/winres/** linguist-detectable=false
