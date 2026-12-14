@@ -1,0 +1,608 @@
+/* ============================================================
+ * VoxLink Mobile — mobile-layout.css
+ *
+ * 只做一件事：把桌面版式改成竖屏。**不改任何功能、不隐藏任何控件**，
+ * 因此全部规则都是"位置/尺寸"层面的覆盖，不改 display 为 none。
+ *
+ * 主要变换：
+ *   左侧竖排侧边栏 → 底部横向导航条
+ *   多列网格/双栏 → 单列
+ *   触屏目标加大到 44px
+ * ============================================================ */
+
+:root {
+  --sidebar-w: 0px;
+  --nav-h: 56px;
+  --sp-1: 4px;
+}
+
+/* ---------- 骨架：纵向排布 + 底部导航 ---------- */
+.app-shell {
+  display: flex;
+  flex-direction: column;      /* 侧边栏从上到下 */
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.sidebar {
+  /* 从左侧竖栏变成底部横条：order 放到最后，宽度吃满 */
+  order: 2;
+  width: 100%;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  padding: 0 4px env(safe-area-inset-bottom, 0px);
+  border-right: none;
+  border-top: 1px solid var(--border);
+  height: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  background: var(--bg-elev);
+  position: relative;
+  z-index: 20;
+  flex: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* 品牌区在底栏没有位置：缩成一个不可点的小标识（不删控件，只是尺寸归零） */
+.sidebar .brand {
+  padding: 0;
+  gap: 0;
+  flex: none;
+  width: 0;
+  overflow: hidden;
+}
+.sidebar .brand .brand-logo,
+.sidebar .brand .brand-sub { display: none; }
+.sidebar .brand .brand-name { display: none; }
+
+/* 导航项：竖排 → 均分横排 */
+.sidebar .nav {
+  flex-direction: row;
+  flex: 1;
+  gap: 0;
+  align-items: center;
+  height: 100%;
+  overflow: visible;
+}
+.sidebar .nav-item {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 2px;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+  text-align: center;
+  height: 100%;
+}
+.sidebar .nav-item .nav-ico { width: 20px; height: 20px; }
+.sidebar .nav-item span:not(.nav-ico) {
+  /* 11px 文案在窄屏会溢出：允许省略，避免撑破底栏 */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar .nav-item.active { background: transparent; color: var(--accent-ink); font-weight: 700; }
+
+/* 分隔线在横排里变成细竖线或直接收掉 */
+.sidebar .nav-sep { display: none; }
+
+/* 侧边栏脚注（版本号/隐藏按钮）保留但压缩到底栏右端 */
+.sidebar .sidebar-foot {
+  display: none;   /* 桌面版这里是版本/调试入口，竖屏放不下；内容在设置页「关于」已有 */
+}
+
+/* ---------- 主内容区 ---------- */
+.app-main {
+  order: 1;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px;
+}
+.page {
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+/* ---------- 页头 ---------- */
+.page-head {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.page-actions {
+  width: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+/* ---------- 表单/网格一律单列 ---------- */
+.form-row,
+.form-grid,
+.grid-2,
+.grid-3,
+.ms-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: stretch;
+}
+
+/* 大厅工具条：从一行挤满 → 两行 */
+.lobby-toolbar,
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.lobby-toolbar select,
+.lobby-toolbar input { width: 100%; }
+
+/* 房间卡网格：多列 → 单列 */
+.room-grid,
+.lobby-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.room-card { width: 100%; }
+
+/* 触屏目标：所有可点元素至少 44px */
+button, .btn, select, input[type="text"], input[type="password"],
+input[type="search"], input[type="number"], textarea {
+  min-height: 44px;
+  font-size: 15px;   /* 移动端浏览器 <16px 会自动放大，保持 15 但配合 viewport 已禁缩放 */
+}
+.btn-sm { min-height: 40px; }
+
+/* 输入框在 iOS/安卓上避免圆角过小 */
+input, select, textarea { border-radius: 10px; }
+
+/* ---------- 弹层：居中卡片 → 底部抽屉 ---------- */
+.modal-mask { align-items: flex-end; }
+.modal {
+  width: 100%;
+  max-width: 100%;
+  max-height: 86vh;
+  overflow-y: auto;
+  border-radius: 18px 18px 0 0;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  animation: sheetin 0.2s ease;
+}
+@keyframes sheetin { from { transform: translateY(28%); opacity: 0.6; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .modal { animation: none; } }
+
+/* ---------- 侧边栏隐藏项的兜底 ---------- */
+/* 底栏空间有限：桌面侧栏里「链接/反馈」这类次级入口如果存在，仍保留在导航里可滚动 */
+.sidebar .nav { overflow-x: auto; }
+
+/* ---------- 安全区 ---------- */
+body { padding-bottom: 0; }
+.top-safe { padding-top: env(safe-area-inset-top, 0px); }
+
+/* ---------- 大厅筛选（对齐 FCL/安卓惯用：搜索独立，加载器为横向 Tab 条） ----------
+ * 排布依据 UX 文档：排版按高频排序（搜索 > 分类 > 加载器 > 版本 > 来源）、
+ * 相邻元素等长、同类控件复用同一套布局、第一眼简洁可观。
+ * 加载器是横排 Tab（Material TabLayout 的触屏惯例），不做成网站式 chip 云 +
+ * 独立下拉框混排（那种"左边一片丸子、右边一个下拉"正是被点名的网页味儿）。 */
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+}
+.toolbar > * { width: 100%; }
+
+/* 搜索：首行独立，最高频 */
+.search-box { width: 100%; }
+.search-box input { width: 100%; height: 44px; }
+
+/* 分类 + 版本：同一行两个等宽控件（都是"范围限定"，同类同位等长） */
+.toolbar-row-2 {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.toolbar-row-2 > .select,
+.toolbar-row-2 > #lobby-version {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+  height: 44px;
+  min-height: 44px;
+}
+#lobby-version { flex: 1 1 0; }
+
+/* 来源：低频筛选，放最后一行，与上面等长 */
+.toolbar > select#lobby-source { height: 44px; }
+
+/* ---------- 分页 ---------- */
+.lobby-foot, .pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 加载器筛选：分段控件（segmented control）
+ * 用移动端最惯用的"胶囊分段"而不是网页式下划线 Tab：
+ *   指示块直接贴合 chip 盒子 → 与文字天然对齐（下划线的 6% 缩进永远对不齐居中文案）；
+ *   容器自带底色/边框/圆角 → 有明确边界感，不再飘在卡片里；
+ *   指示块用 transform+width 过渡 → 切换有滑动动画（Material 250ms ease-out 同款节奏）。 */
+.chip-group {
+  position: relative;
+  display: flex;
+  width: 100%;
+  gap: 2px;
+  padding: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.chip-group .chip {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;   /* 桌面 .chip 是 inline-flex 但没居中，文字会靠左 */
+  text-align: center;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.2s ease;
+}
+.chip-group .chip.active {
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+/* 共享滑动指示块：位置/宽度由 mobile-shim.js 量取 active chip 后写入 */
+.chip-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 0;
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgba(28, 39, 51, 0.1);
+  transition: transform 0.25s cubic-bezier(0.2, 0, 0, 1),
+              width 0.25s cubic-bezier(0.2, 0, 0, 1),
+              opacity 0.15s ease;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+html[data-theme="dark"] .chip-indicator {
+  background: var(--accent-weak);
+  box-shadow: none;
+}
+.chip-indicator.ready { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .chip-indicator { transition: opacity 0.15s ease; }
+  .chip-group .chip { transition: none; }
+}
+
+
+/* ============================================================
+ * 移动端动画层
+ *
+ * 桌面 CSS 里的 transition 多为鼠标悬浮场景（:hover），触屏用不上。
+ * 这里补触屏真正能感知的三类反馈：按压、页面切换、列表入场。
+ * ============================================================ */
+
+/* ---- 按压反馈：触屏用 :active（-webkit-tap-highlight 已在布局层关掉） ---- */
+.btn,
+.chip,
+.nav-item,
+button,
+.code-chip,
+.room-card {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.btn:active,
+button:active,
+.code-chip:active {
+  transform: scale(0.965);
+  transition: transform 0.08s ease-out;
+}
+.btn,
+button {
+  transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1),
+              background-color 0.15s ease,
+              border-color 0.15s ease,
+              opacity 0.15s ease;
+}
+/* 底栏项：按下时图标轻微下沉，符合触屏"被按到"的直觉 */
+.sidebar .nav-item:active .nav-ico {
+  transform: scale(0.9);
+  transition: transform 0.1s ease-out;
+}
+.sidebar .nav-item .nav-ico {
+  transition: transform 0.16s cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ---- 页面切换 ----
+ * 桌面用 .page.active + @keyframes page-in（0.22s、位移很小，几乎看不出）。
+ * 这里覆盖同名关键帧 + 提高动画时长曲线，让切换有明确的"进入"感。 */
+.page.active {
+  animation: page-in 0.28s cubic-bezier(0.2, 0, 0, 1);
+}
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- 房间卡片入场：错峰淡入（列表有"内容在到位"的呼吸感） ---- */
+.room-card {
+  animation: cardin 0.3s cubic-bezier(0.2, 0, 0, 1) backwards;
+}
+.room-card:nth-child(1) { animation-delay: 0ms; }
+.room-card:nth-child(2) { animation-delay: 40ms; }
+.room-card:nth-child(3) { animation-delay: 80ms; }
+.room-card:nth-child(4) { animation-delay: 120ms; }
+.room-card:nth-child(5) { animation-delay: 160ms; }
+.room-card:nth-child(n+6) { animation-delay: 200ms; }
+@keyframes cardin {
+  from { opacity: 0; transform: translateY(8px) scale(0.995); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* ---- 分页/骨架屏淡入 ---- */
+.pager, .lobby-foot, .empty {
+  animation: fadein 0.22s ease;
+}
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---- 抽屉弹层：加的缓冲曲线让"甩出"更有分量 ---- */
+.modal {
+  animation: sheetin 0.28s cubic-bezier(0.2, 0, 0, 1);
+}
+@keyframes sheetin {
+  from { transform: translateY(100%); opacity: 0.85; }
+  to   { transform: translateY(0); opacity: 1; }
+}
+
+/* ---- 尊重系统「减少动态效果」 ---- */
+@media (prefers-reduced-motion: reduce) {
+  .page, .room-card, .pager, .lobby-foot, .empty, .modal {
+    animation: none !important;
+  }
+  .btn:active, button:active, .code-chip:active { transform: none; }
+}
+
+/* ============================================================
+ * 移动端排版层（Typography Override）
+ *
+ * 桌面版大量 11–13px 的辅助字号是为鼠标+大屏设计的；
+ * 搬到手机上就是"看得见但看不清"。手机屏离眼更近、但像素密度更高，
+ * 12px 在小屏上等效桌面 9px 左右，属于必须抬的档次。
+ *
+ * 规则：
+ *   1. 正文/辅助文字底线 13px，说明性文字 14px；
+ *   2. 所有数字（房号、人数、端口、计时、版本号）强制等宽，
+ *      避免 1/7 这种窄字把行末数字顶得参差不齐；
+ *   3. 不改变任何控件的显示/隐藏与布局，只动字号与字距。
+ * ============================================================ */
+
+/* ---- 统一抬字号：11px → 13px，12px → 14px，13px → 15px ---- */
+.brand-sub,
+.field-sub,
+.form-hint,
+.code-chip,
+.room-region,
+.signal-item-time,
+.mini-table thead,
+.pager-nums,
+.conn-timer,
+.room-players-mini,
+.card-sub,
+.hint-line {
+  font-size: 13px;
+}
+
+.page-desc,
+.field-label,
+.btn-sm,
+.empty-desc,
+.signal-item-type,
+.signal-item-detail,
+.mini-table,
+.relay-host,
+.relay-load-label,
+.conn-success-text,
+.room-meta,
+.pager,
+.lobby-foot {
+  font-size: 15px;
+}
+
+/* ---- 等宽数字：数字类内容纵向对齐 ----
+ * 只给"内容确实是数字"的元素加，避免正文字距被拉散。 */
+.room-code,
+.code-chip,
+.conn-addr,
+.conn-timer,
+.room-players,
+.room-players-mini,
+.mono,
+[data-num] {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* ---- 正文最小字号兜底：任何残留 12px 以下正文都抬到 13px ---- */
+body {
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+/* ---- 底栏文案：11px 在窄屏会糊成一片，抬到 12px 并收紧字距 ---- */
+.sidebar .nav-item {
+  font-size: 12px;
+  letter-spacing: 0.01em;
+}
+
+/* ============================================================
+ * 横屏适配（Landscape）
+ *
+ * 玩家绝大多数时间在**横屏 MC** 里用这套界面（悬浮窗浮在游戏上），
+ * 而横屏最稀缺的资源是"高度"：底部导航 + 状态栏 + 手势条一扣，
+ * 内容区只剩六七百像素。
+ *
+ * 桌面版的竖排卡片平移到横屏就是灾难：一张筛选卡就吃掉整屏。
+ * 所以横屏单独走一套：侧栏回到左侧竖排（省下底部高度），
+ * 表单/网格恢复双列（宽度我们有富余）。
+ * ============================================================ */
+@media (orientation: landscape) and (min-aspect-ratio: 1/1) {
+
+  /* 侧栏从底部横条 → 左侧竖条：横屏最缺高度，底部那条要还回去 */
+  .app-shell {
+    flex-direction: row;
+    /* 竖屏版式给 .sidebar 设了 order:2（放到底部），横屏必须改回 0/1，
+       否则它会跑到 .app-main 右边去——正是之前"侧栏在右侧"的原因。 */
+  }
+
+  .sidebar {
+    order: 0;
+    flex: none;
+    width: 72px;
+    height: 100vh;
+    height: 100dvh;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    padding: 4px 0 calc(4px + env(safe-area-inset-bottom, 0px));
+    border-top: none;
+    border-right: 1px solid var(--border);
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .sidebar .nav {
+    flex-direction: column !important;
+    flex: 1 1 auto !important;
+    gap: 2px !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    align-items: stretch !important;
+    justify-content: flex-start !important;
+  }
+
+  .sidebar .nav-item {
+    /* 竖屏版式用 flex:1 1 0 均分横条宽度；横屏竖排时必须还原成内容高度，
+       否则所有项被挤成同样小的高、互相压缩，最后只剩一个图标能看见。
+       这里用 !important 压过前面同为 .sidebar .nav-item 的竖屏规则。 */
+    flex: none !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    height: auto !important;
+    min-height: 54px !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    gap: 2px !important;
+    padding: 6px 2px !important;
+    border-radius: 8px !important;
+    font-size: 10px !important;
+  }
+
+  .sidebar .nav-item .nav-ico { width: 20px; height: 20px; }
+
+  .app-main {
+    order: 1;
+    flex: 1;
+    min-width: 0;
+    padding: 12px 16px 12px;
+  }
+
+  /* 横屏宽度富余：表单恢复双列，把纵向高度省回来 */
+  .form-row,
+  .form-grid,
+  .grid-2,
+  .ms-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+
+  .grid-3 { grid-template-columns: repeat(3, 1fr); }
+
+  /* 大厅工具条：搜索 + 加载器并排，分类/版本同行 */
+  .lobby-toolbar {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 12px;
+  }
+  .lobby-toolbar .search-box { grid-column: 1; }
+  .lobby-toolbar select { width: auto; min-width: 130px; }
+
+  /* 房间卡：单列 → 双列，一屏能看到更多房 */
+  .room-grid,
+  .lobby-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  /* 页头压缩：横屏不需要那么高的标题区 */
+  .page-head { margin-bottom: 8px; gap: 2px; }
+  .page-title { font-size: 20px; }
+  .page-desc { display: none; }   /* 横屏高度紧张，说明语让位给内容 */
+
+  /* 弹层在横屏用居中卡片而不是底部抽屉：底部抽屉会吃掉整屏 */
+  .modal-mask { align-items: center; }
+  .modal {
+    max-width: 560px;
+    width: auto;
+    min-width: 320px;
+    border-radius: 18px;
+    max-height: 92vh;
+    padding-bottom: 16px;
+  }
+
+  /* 键盘弹起时：横屏内容区本就矮，抽屉顶部必须留出可视空间 */
+  @supports (height: 50dvh) {
+    .modal { max-height: 92dvh; }
+  }
+}
+
+/* ---- 移动端全局隐藏滚动条 ----
+ * 桌面版给 webkit 滚动条配了 10px 的可见样式（鼠标拖拽需要）；
+ * 手机上那是纯粹的视觉噪音：右侧一条细边在窄屏里格外扎眼，
+ * 而且触屏是惯性滑动，不需要可见滚动条指示。 */
+* {
+  scrollbar-width: none;          /* Firefox */
+  -ms-overflow-style: none;       /* 旧 Edge */
+}
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}

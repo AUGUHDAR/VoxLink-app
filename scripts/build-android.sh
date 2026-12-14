@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # build-android.sh — VoxLink App 安卓构建：
-#   Go 引擎(android/arm64 + armv7a, 纯 Go 零 cgo) → dist/ + APK 内 jniLibs
+#   Rust 引擎(arm64/armv7/x86_64) → dist/ + APK 内 jniLibs
 #   → gradle assembleRelease(arm64 正式包 + x86_64 本地模拟器测试变体)
+# 原生层为 Kotlin（EngineHolder/MainActivity/OverlayApi/OverlayService/VoxLinkService），
+# 由 org.jetbrains.kotlin.android 插件编译；仓库内已无 .java 源文件。
 # 环境锚点(本机): SDK=D:/Env/android/sdk  JDK17=D:/Env/jdk/jdk-17  GRADLE_USER_HOME=D:/Cache/gradle
 # 禁止把任何本地代理(如 127.0.0.1:7890)写进 gradle 配置(历史事故)。
 set -euo pipefail
@@ -9,8 +11,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 
-APP_VERSION=$(sed -n 's/^	appVersion[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' app.go | head -1)
-[ -n "$APP_VERSION" ] || { echo "无法从 app.go 读出版本号"; exit 1; }
+APP_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+[ -n "$APP_VERSION" ] || { echo "无法从 Cargo.toml 读出版本号"; exit 1; }
 
 SDK="${ANDROID_HOME:-D:/Env/android/sdk}"
 # 反斜杠在 java properties(local.properties)里是转义符，必须归一成正斜杠
@@ -28,33 +30,23 @@ JNILIB="$ANDROID_ROOT/app/src/main/jniLibs"
 echo "== VoxLink App v$APP_VERSION 安卓构建 =="
 mkdir -p "$DIST"
 
-# ---- 1) Go 交叉编译 ----
-# arm64/amd64 纯 Go 零 cgo；armv7 在 android 上必须外部链接，走 NDK clang。
+# ---- 1) Rust 交叉编译 ----
+# host build script 需要 MSVC；目标编译走 NDK clang。
 NDKBIN="${ANDROID_NDK_HOME:-D:/Env/android/sdk/ndk/26.3.11579264}/toolchains/llvm/prebuilt/windows-x86_64/bin"
-build_go() { # <goarch> <goarm> <outfile>
-  local goarch=$1 goarm=${2:-} out=$3
-  echo "== go build android/${goarch}${goarm:+-$goarm} -> $(basename "$out") =="
-  # 注意：这台机的 git-bash 里 `env VAR=x cmd` 是静默哑弹（exit 0 什么都不做），
-  # 变量必须用 bash 直接前缀。
-  if [ "$goarch" = "arm" ]; then
-    GOOS=android GOARCH=arm GOARM=7 CGO_ENABLED=1 \
-      CC="$NDKBIN/armv7a-linux-androideabi26-clang.cmd" \
-      go build -trimpath -ldflags "-s -w" -tags cli -o "$out" .
-  elif [ "$goarch" = "amd64" ]; then
-    GOOS=android GOARCH=amd64 CGO_ENABLED=1 \
-      CC="$NDKBIN/x86_64-linux-android26-clang.cmd" \
-      go build -trimpath -ldflags "-s -w" -tags cli -o "$out" .
-  else
-    GOOS=android GOARCH="$goarch" CGO_ENABLED=0 \
-      go build -trimpath -ldflags "-s -w" -tags cli -o "$out" .
-  fi
+BUILD_HELPER="${VOXLINK_CARGO_HELPER:-$ROOT/scripts/cargo-android-build.cmd}"
+export CARGO_TARGET_DIR="${VOXLINK_CARGO_TARGET_DIR:-$ROOT/target}"
+build_rust() { # <rust-target> <outfile>
+  local target=$1 out=$2
+  echo "== cargo build --target $target -> $(basename "$out") =="
+  cmd //c "$BUILD_HELPER" "$target"
+  cp "$CARGO_TARGET_DIR/$target/release/voxlink" "$out"
 }
 CLI64="$DIST/VoxLink-CLI-android-arm64-v$APP_VERSION"
 CLI32="$DIST/VoxLink-CLI-android-armv7a-v$APP_VERSION"
 CLIX86="$DIST/VoxLink-CLI-android-x86_64-TEST-v$APP_VERSION"
-build_go arm64 ""  "$CLI64"
-build_go arm  "7"  "$CLI32"
-build_go amd64 ""  "$CLIX86"
+build_rust aarch64-linux-android "$CLI64"
+build_rust armv7-linux-androideabi "$CLI32"
+build_rust x86_64-linux-android "$CLIX86"
 
 # ---- 2) 引擎二进制拷进 APK jniLibs(命名 lib*.so 才会被解压到 nativeLibraryDir) ----
 rm -rf "$JNILIB"

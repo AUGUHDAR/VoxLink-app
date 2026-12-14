@@ -1,12 +1,17 @@
 # VoxLink App 安卓版 · 真机验收清单（v1.0.3）
 
 > 手机 + FCL/Pojav + Minecraft 一套走完。打勾即通过；任一项失败请记录截图与 `adb logcat -s VoxLink` 片段。
+>
+> 原生层已全部迁移到 Kotlin（`EngineHolder` / `MainActivity` / `OverlayApi` / `OverlayService` /
+> `VoxLinkService`，共约 1900 行，仓库内已无 `.java`）。引擎仍是 Rust 交叉编译出的
+> `libvoxlink.so`，以 `ui serve` 子进程方式运行，Kotlin 壳只负责进程管理与 WebView/悬浮窗。
 
 ## 零、安装
 
-- [ ] 装 `VoxLink-App-android-v1.0.3.apk`（arm64 设备）
+- [ ] 装 `VoxLink-App-android-kotlin-v1.0.3.apk`（arm64 设备）
 - [ ] 首次启动会请求「通知」权限 —— 允许
 - [ ] 设置页「游戏内悬浮窗 → 去授权」跳系统设置，开启「显示在其他应用上层」后返回
+- [ ] `adb shell dumpsys package top.voxdev.voxlinkapp | grep versionName` 应为 `1.0.3`
 
 ## 一、应用内基础功能（离开游戏时用）
 

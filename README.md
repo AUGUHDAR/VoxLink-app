@@ -71,7 +71,7 @@ Please say what your network looks like — home broadband? Campus WiFi? Phone h
 
 ## How it works
 
-**UDP hole punching + STUN** for NAT detection and punching, a custom **reliable UDP transport** carrying game traffic once the path is up, **standard TURN (RFC 5766)** and **peer relay** as fallbacks. The signaling server only swaps addresses during the handshake; game data stays P2P. Written in Go with a webview UI, CLI build has no GUI dependency at all. Some code generated with AI help.
+**UDP hole punching + STUN** for NAT detection and punching, a custom **reliable UDP transport** carrying game traffic once the path is up, **standard TURN (RFC 5766)** and **peer relay** as fallbacks. The signaling server only swaps addresses during the handshake; game data stays P2P. Written in Rust (Tauri 2 desktop, CLI has no GUI dependency at all); the Android app is a Kotlin shell that runs the same Rust engine as a bundled sidecar. Some code generated with AI help.
 
 Website: `https://link.voxdev.top/`
 
@@ -152,6 +152,6 @@ CLI 版就是为被集成而生的：每条命令回答一行 JSON，建房/加�
 
 ## 技术原理
 
-**UDP 打洞 + STUN** 做 NAT 探测与打洞，链路建立后用自研 **可靠 UDP 传输** 承载游戏流量，失败时由 **标准 TURN（RFC 5766）** 与 **玩家中继** 兜底。信令服务器仅在握手阶段交换地址，游戏数据不经过服务器。Go 实现，界面用 webview，CLI 版零 GUI 依赖。部分代码由 AI 辅助生成。
+**UDP 打洞 + STUN** 做 NAT 探测与打洞，链路建立后用自研 **可靠 UDP 传输** 承载游戏流量，失败时由 **标准 TURN（RFC 5766）** 与 **玩家中继** 兜底。信令服务器仅在握手阶段交换地址，游戏数据不经过服务器。Rust 实现（Tauri 2 桌面端，CLI 版零 GUI 依赖）；安卓端是 Kotlin 原生壳，把同一份 Rust 引擎作为随包 sidecar 运行。部分代码由 AI 辅助生成。
 
 官网：`https://link.voxdev.top/`

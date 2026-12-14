@@ -1,8 +1,9 @@
 # VoxLink CLI 调用说明
 
-> 面向启动器与脚本作者。CLI 版与 UI 版**编译同一份联机引擎**（`conn_engine.go`、`punch*.go`、
-> `stun*.go`、`rudp*.go`、`relay.go`、`bridge.go`、`std_turn.go`、`auto_relay.go`、`session.go`
-> 全部无构建标签，两个产物都编进去），打洞、TURN、中继、互通的行为逐语句一致。
+> 面向启动器与脚本作者。CLI 版与 UI 版**编译同一份联机引擎**（Rust `crates/voxlink-core` 的
+> `engine`、`punch_driver`、`protocol::stun`、`transport::rudp_conn`、`relay`、`net::bridge`、
+> `protocol::std_turn`、`relay::auto`、`session` 全部无 feature 门控，两个产物都链进去），
+> 打洞、TURN、中继、互通的行为逐语句一致。
 > **功能面对齐情况**（2026-11-03 复核，命令 36 条）：
 > 模组同步已补齐全套（`modsync gate/download/state/wait/cancel/bypass/clear/skipped/note/
 > host-status/rebuild/settings/settings save`），`room join` 默认就走必装模组门控
@@ -14,6 +15,8 @@
 > 若确有需要调整，会在同一版本线上保留兼容路径，并在发版说明里标注。
 
 ## 基本形态
+
+发布资产名是 `VoxLink-CLI-<os>-<arch>-v<版本>`，可执行文件名是 `voxlink`（下文示例统一写作 `voxlink-cli`，指的就是这个可执行文件，重命名不影响行为）。
 
 ```
 voxlink-cli <域> <动作> [参数]        # 一次性命令，stdout 输出一行 JSON 后退出

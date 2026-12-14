@@ -1,4 +1,0 @@
-// 根构建脚本：仅声明 AGP 版本。
-plugins {
-    id 'com.android.application' version '8.5.2' apply false
-}

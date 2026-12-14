@@ -1,8 +1,11 @@
-# 每次推送的最小验证：CLI 版（纯 Go）三平台交叉编译 + 单测。
+# 每次推送的最小验证（Rust 工作区）：格式、静态检查、单测 + Android arm64 交叉冒烟。
 #
-# 刻意不在这里验 UI 版：UI 要 CGO + 各平台 GTK/WebKit/macOS SDK，
-# 在 ubuntu runner 上"能不能编"取决于 runner 的 CGO 环境，与"代码对不对"混在一起看不清。
+# 刻意不在这里构建 UI/Tauri：桌面端要各平台的 GTK/WebKit/macOS SDK，
+# 在 ubuntu runner 上"能不能编"取决于 runner 的原生依赖，与"代码对不对"混在一起看不清。
 # UI 版的真实构建与验证放在 release.yml（每个平台用自己的 runner）。
+#
+# Go/Wails 版流水线已停用：原步骤保留在**文件末尾的注释块**中（未删除），
+# 待 Go 源码从仓库移除后再一并删除。
 
 name: ci
 
@@ -16,69 +19,267 @@ permissions:
   issues: write   # 失败时把日志尾巴开成 issue：Actions 日志要 admin 权限才能下载，
                   # 仓库方（我）拿不到，只能靠这一步自曝。
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
 jobs:
-  check:
+  # ---- 格式 + 静态检查：与平台无关，只在 ubuntu 上跑一遍 ----
+  lint:
+    name: fmt + clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash   # GitHub 的 bash 模板带 -eo pipefail：少了它，`| tee` 会吞掉失败码
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - name: 安装 Rust 工具链（含 rustfmt / clippy）
+        uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: go.mod
-          cache: true
+          components: rustfmt, clippy
 
-      - name: go vet（untagged 兜底入口）
-        shell: bash
-        run: go vet . 2>&1 | tee /tmp/vet-untagged.log
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
 
-      - name: go vet（-tags cli）
-        shell: bash
-        run: go vet -tags cli . 2>&1 | tee /tmp/vet-cli.log
-
-      - name: 单测（untagged）
-        shell: bash
-        run: go test -count=1 -timeout 240s . 2>&1 | tee /tmp/test-untagged.log
-
-      - name: 单测（-tags cli）
-        shell: bash
-        run: go test -count=1 -timeout 240s -tags cli . 2>&1 | tee /tmp/test-cli.log
-
-      - name: CLI 三平台交叉编译
-        shell: bash
+      - name: 系统依赖
         run: |
-          for t in windows/amd64 linux/amd64 linux/arm64 darwin/arm64; do
-            os=${t%/*}; arch=${t#*/}
-            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -tags cli -ldflags "-s -w" -o /tmp/probe-$os-$arch .
-            echo "  ok $os/$arch"
-          done
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config
 
-      # 任一环节挂了就把日志尾巴写成 issue（含失败用例名，便于定位平台差异）
-      - name: 失败自曝
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check 2>&1 | tee /tmp/fmt.log
+
+      - name: cargo clippy
+        # 铁律：core 与 cli 的 all-targets，告警即失败。
+        # 迁移期若 dead_code 之类的既有告警阻塞通过，可临时追加 `-A dead_code`，
+        # 跑通后再收紧回严格的 -D warnings：
+        #   cargo clippy -p voxlink-core -p voxlink-cli --all-targets -- -D warnings -A dead_code
+        run: cargo clippy -p voxlink-core -p voxlink-cli --all-targets -- -D warnings 2>&1 | tee /tmp/clippy.log
+
+      - name: 失败自曝（把日志尾巴开成 issue）
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "## CI 失败摘要（commit ${GITHUB_SHA:0:7}）"
+            echo "## CI 失败：${{ github.job }}（commit ${GITHUB_SHA:0:7}）"
             echo
-            for f in /tmp/vet-untagged.log /tmp/vet-cli.log /tmp/test-untagged.log /tmp/test-cli.log; do
+            for f in /tmp/*.log; do
               [ -f "$f" ] || continue
-              hits=$(grep -E "^(--- FAIL|--- PASS|FAIL|panic:|ok  )|^vet\.exe:|\.go:[0-9]+:[0-9]+:" "$f" | head -40)
+              # `|| true`：grep 无匹配时退出码为 1，GitHub 的 `bash -e` 会让整步静默结束
+              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED" "$f" | head -50) || true
               [ -n "$hits" ] || continue
-              echo "### $f"
+              echo "### $(basename "$f")"
               echo '```'
               echo "$hits"
               echo '```'
             done
             echo
-            echo "### 最后 30 行原文（上面没抓到东西时看这里）"
+            echo "### 最后 40 行原文（上面没抓到东西时看这里）"
             echo '```'
-            tail -30 /tmp/test-untagged.log /tmp/test-cli.log 2>/dev/null || true
+            tail -40 /tmp/*.log 2>/dev/null || true
             echo '```'
             echo
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > /tmp/report.md
           gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "ci: ${GITHUB_SHA:0:7} 在 linux 上失败" \
+            --title "ci: ${GITHUB_SHA:0:7} 在 ${{ github.job }} 失败" \
             --body-file /tmp/report.md || true
 
+  # ---- 单测：linux 与 windows 各跑一遍（windows-latest 自带 MSVC + Windows SDK，
+  #      rustup 的 x86_64-pc-windows-msvc 直接可用，无需额外配置工具链）----
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.os }}
+
+      - name: 系统依赖（Linux）
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config
+
+      - name: Windows 工具链自检（MSVC 必须可用）
+        # windows-latest 自带 MSVC + Windows SDK，cargo 经 vswhere 自行定位 link.exe，
+        # 所以 link.exe **不在** PATH 上——直接 `command -v link.exe` 会假红，这里查安装路径。
+        if: matrix.os == 'windows-latest'
+        run: |
+          rustc -vV
+          VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          if [ -x "$VSWHERE" ]; then
+            "$VSWHERE" -latest -products '*' \
+              -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
+              -property installationPath
+          else
+            echo "::warning::未找到 vswhere.exe，跳过 MSVC 预检（cargo 仍会自行定位工具链）"
+          fi
+          ls "/c/Program Files (x86)/Windows Kits/10/bin" 2>/dev/null | head -5 || true
+
+      - name: 单测（core + cli）
+        run: cargo test -p voxlink-core -p voxlink-cli --no-fail-fast 2>&1 | tee /tmp/test.log
+
+      - name: 失败自曝（把日志尾巴开成 issue）
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## CI 失败：${{ github.job }}（commit ${GITHUB_SHA:0:7}）"
+            echo
+            for f in /tmp/*.log; do
+              [ -f "$f" ] || continue
+              # `|| true`：grep 无匹配时退出码为 1，GitHub 的 `bash -e` 会让整步静默结束
+              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED" "$f" | head -50) || true
+              [ -n "$hits" ] || continue
+              echo "### $(basename "$f")"
+              echo '```'
+              echo "$hits"
+              echo '```'
+            done
+            echo
+            echo "### 最后 40 行原文（上面没抓到东西时看这里）"
+            echo '```'
+            tail -40 /tmp/*.log 2>/dev/null || true
+            echo '```'
+            echo
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > /tmp/report.md
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "ci: ${GITHUB_SHA:0:7} 在 ${{ github.job }} 失败" \
+            --body-file /tmp/report.md || true
+
+  # ---- Android 交叉编译冒烟：只验证 aarch64-linux-android 能编出 CLI 二进制，
+  #      不跑 gradle，也不产 APK（APK 由本机 scripts/build-android.sh 负责）----
+  android:
+    name: android-arm64-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链 + Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64
+
+      - name: 安装 NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+          add-to-path: false
+
+      - name: 交叉编译 CLI（aarch64-linux-android）
+        env:
+          NDK_PATH: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -d "$TOOLCHAIN" || { echo "::error::NDK 工具链目录不存在: $TOOLCHAIN"; exit 1; }
+          # API 24 的 clang wrapper 覆盖 r26 NDK 的最小支持面，够跑 core + cli
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build -p voxlink-cli --target aarch64-linux-android 2>&1 | tee /tmp/android.log
+          BIN="target/aarch64-linux-android/debug/voxlink"
+          test -f "$BIN" || { echo "::error::未产出 $BIN"; exit 1; }
+          file "$BIN"
+          file "$BIN" | grep -q 'ARM aarch64' || { echo "::error::产物不是 aarch64 ELF"; exit 1; }
+          echo "ANDROID_SMOKE=通过（aarch64-linux-android）" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 失败自曝（把日志尾巴开成 issue）
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## CI 失败：${{ github.job }}（commit ${GITHUB_SHA:0:7}）"
+            echo
+            for f in /tmp/*.log; do
+              [ -f "$f" ] || continue
+              # `|| true`：grep 无匹配时退出码为 1，GitHub 的 `bash -e` 会让整步静默结束
+              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED" "$f" | head -50) || true
+              [ -n "$hits" ] || continue
+              echo "### $(basename "$f")"
+              echo '```'
+              echo "$hits"
+              echo '```'
+            done
+            echo
+            echo "### 最后 40 行原文（上面没抓到东西时看这里）"
+            echo '```'
+            tail -40 /tmp/*.log 2>/dev/null || true
+            echo '```'
+            echo
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > /tmp/report.md
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "ci: ${GITHUB_SHA:0:7} 在 ${{ github.job }} 失败" \
+            --body-file /tmp/report.md || true
+
+# ============================================================================
+# 以下是 **Go/Wails 版**的 CI（已停用，仅保留作对照，不参与任何运行）。
+# 真身见 git 历史 commit 80f9a28。Go 源码从仓库移除后，整块删除。
+#
+# jobs:
+#   check:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - uses: actions/checkout@v4
+#
+#       - uses: actions/setup-go@v5
+#         with:
+#           go-version-file: go.mod
+#           cache: true
+#
+#       - name: go vet（untagged 兜底入口）
+#         shell: bash
+#         run: go vet . 2>&1 | tee /tmp/vet-untagged.log
+#
+#       - name: go vet（-tags cli）
+#         shell: bash
+#         run: go vet -tags cli . 2>&1 | tee /tmp/vet-cli.log
+#
+#       - name: 单测（untagged）
+#         shell: bash
+#         run: go test -count=1 -timeout 240s . 2>&1 | tee /tmp/test-untagged.log
+#
+#       - name: 单测（-tags cli）
+#         shell: bash
+#         run: go test -count=1 -timeout 240s -tags cli . 2>&1 | tee /tmp/test-cli.log
+#
+#       - name: CLI 三平台交叉编译
+#         shell: bash
+#         run: |
+#           for t in windows/amd64 linux/amd64 linux/arm64 darwin/arm64; do
+#             os=${t%/*}; arch=${t#*/}
+#             GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -tags cli -ldflags "-s -w" -o /tmp/probe-$os-$arch .
+#             echo "  ok $os/$arch"
+#           done
+# ============================================================================

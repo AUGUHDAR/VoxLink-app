@@ -26,6 +26,17 @@ Thumbs.db
 __pycache__/
 *.pyc
 node_modules/
+/target/
+/target-stage3/
+/src-tauri/target/
+/build/cargo/
+/build/stage3-target/
+/build/source/
+/build/*.log
+/build/*.exe
+/build/manifest.json
+/build/source-patches.json
+.tauri/
 .claude/
 .trae/
 .vscode/

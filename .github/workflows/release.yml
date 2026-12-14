@@ -1,11 +1,16 @@
-# VoxLink 应用端发布矩阵：两个版本（CLI / UI）× 三个平台。
+# VoxLink 应用端发布矩阵（Rust / Tauri）：两个版本（CLI / UI）× 平台 × 架构。
 #
-# 为什么必须有 CI：CLI 版是纯 Go，本机就能交叉编译；UI 版基于 Wails，
-# linux 需要 GCC+GTK/WebKitGTK、macOS 需要 Xcode 与系统 WKWebView，
-# 在一台 Windows 机器上无法产出这两个平台的 UI 产物（实测交叉编译直接失败）。
+# 为什么必须有 CI：CLI 是纯 Rust，本机能交叉编译；UI 基于 Tauri v2，
+# linux 需要 GCC + GTK/WebKitGTK、macOS 需要 Xcode 与系统 WKWebView，
+# 在一台 Windows 机器上无法产出这两个平台的 UI 产物。
 #
-# CLI 产物过 UPX（体积约为 UI 版的一半以下），UI 产物不压：
+# CLI 产物过 UPX（体积明显更小），UI 产物不压：
 # UPX 会提高杀软/SmartScreen 误报率，只给"被启动器调用"的那一版用。
+#
+# Windows UI 只发单文件便携 exe（--no-bundle），不产 MSI/NSIS 安装包。
+#
+# 版本号一律取自 Cargo.toml 的 [workspace.package] version（不再读 app.go）。
+# Go/Wails 版流水线已停用，原步骤保留在文件末尾的注释块中，待 Go 源码移除后删除。
 
 name: release
 
@@ -13,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 版本号（留空则取 go 源码里的 appVersion 并以 tag 命名）
+        description: 版本号/标签（留空则取 Cargo.toml 版本作为标签）
         required: false
         default: ''
       draft:
@@ -30,246 +35,321 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          # ---- CLI 版：纯 Go，三平台三架构直接交叉编译，全部在 ubuntu runner 上产出 ----
+          # ---- CLI 版：纯 Rust ----
           - name: cli-windows-amd64
             variant: cli
-            os: ubuntu-latest
-            goos: windows
-            goarch: amd64
+            runner: windows-latest
+            platform: windows
+            arch: amd64
+            target: x86_64-pc-windows-msvc
+            native: true
+
           - name: cli-linux-amd64
             variant: cli
-            os: ubuntu-latest
-            goos: linux
-            goarch: amd64
+            runner: ubuntu-latest
+            platform: linux
+            arch: amd64
+            target: x86_64-unknown-linux-gnu
             native: true   # runner 就是 linux/amd64，压完能真跑一次
+
           - name: cli-linux-arm64
             variant: cli
-            os: ubuntu-latest
-            goos: linux
-            goarch: arm64
+            runner: ubuntu-latest
+            platform: linux
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
+            # 交叉：apt 装 aarch64 交叉 gcc，链接器经 CARGO_TARGET_*_LINKER 指定
+
           - name: cli-macos-arm64
             variant: cli
-            os: macos-latest
-            goos: darwin
-            goarch: arm64
+            runner: macos-latest
+            platform: darwin
+            arch: arm64
+            target: aarch64-apple-darwin
             native: true
+
           - name: cli-macos-amd64
             variant: cli
-            # Intel 版不再等 macos-13 runner：GitHub 正在下线 Intel macOS runner，
-            # 实测两格在队列里挂了 2 小时没落地，而 release 任务 needs: build，
-            # 整条发布被拖住永远不发。改在同一台 arm64 runner 上交叉编译
-            # （CLI 是纯 Go，CGO_ENABLED=0，交叉零风险），冒烟用 Rosetta 真跑。
-            os: macos-latest
-            goos: darwin
-            goarch: amd64
+            runner: macos-latest
+            platform: darwin
+            arch: amd64
+            target: x86_64-apple-darwin
+            # Intel runner 已不可用：在同一台 arm64 runner 上交叉编译
+            # （CLI 纯 Rust，交叉风险低），冒烟用 Rosetta 真跑。
             rosetta: true
-            # 交叉产物万一有问题，宁可这一格单独红，也不要把 6 个能用的产物一起拖没。
-            continue-on-error: true
-          # ---- UI 版：需要各平台的 CGO 工具链，只能在对应平台产 ----
+            # 交叉产物万一有问题，宁可这一格单独红，也不要把其它能用的产物一起拖没。
+            experimental: true
+
+          # ---- UI 版：Tauri v2，需要各平台原生工具链，只在对应平台产 ----
           - name: ui-windows-amd64
             variant: ui
-            os: windows-latest
-            goos: windows
-            goarch: amd64
+            runner: windows-latest
+            platform: windows
+            arch: amd64
+            target: x86_64-pc-windows-msvc
             native: true
+
           - name: ui-linux-amd64
             variant: ui
-            os: ubuntu-latest
-            goos: linux
-            goarch: amd64
+            runner: ubuntu-latest
+            platform: linux
+            arch: amd64
+            target: x86_64-unknown-linux-gnu
             native: true
+
           - name: ui-macos-arm64
             variant: ui
-            os: macos-latest
-            goos: darwin
-            goarch: arm64
+            runner: macos-latest
+            platform: darwin
+            arch: arm64
+            target: aarch64-apple-darwin
             native: true
-          - name: ui-macos-amd64
-            variant: ui
-            # 同上：Intel runner 已不可用，改在 arm64 runner 上交叉。
-            # UI 是 CGO（WKWebView），靠 universal SDK 用 clang -arch x86_64 目标编，
-            # 产物架构有单独一步核验，编不出 x86_64 就在这里红，不会静默发一个 arm64 包。
-            os: macos-latest
-            goos: darwin
-            goarch: amd64
-            crosscgo: true
-            # 这一格失败不拖红整条发布，由 Release 正文说明 Intel 版待补。
-            continue-on-error: true
 
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    # 交叉格（macos/amd64）失败不拖红整条发布，由 Release 正文说明 Intel 版待补。
+    continue-on-error: ${{ matrix.experimental == true }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash   # Windows runner 的默认 shell 是 PowerShell：不设这一行，
                       # 构建步骤里的 `if [ ... ]` 会以 ParserError 直接挂掉
-    # GOOS/GOARCH/CGO_* 放在**任务级**而不是构建步骤级：UPX 那一步压不动 Mach-O 时会
-    # 原地重建一份未压缩产物，如果这些变量只在构建步骤里，那次重建就会按 runner 自己的
-    # 架构编——Intel 格会静默上传一个 arm64 二进制却叫 darwin-amd64。
-    env:
-      GOOS: ${{ matrix.goos }}
-      GOARCH: ${{ matrix.goarch }}
-      # Windows 的 wails 前端不需要 CGO（WebView2 走 COM）；在这里强开 CGO 会因为
-      # runner 上没有 gcc 而直接失败。只有 linux/mac 的 UI 必须开。
-      CGO_ENABLED: ${{ matrix.variant == 'ui' && matrix.goos != 'windows' && '1' || '0' }}
-      # macOS 新 SDK 把 UTType 从 AppKit 挪进了 UniformTypeIdentifiers，wails 的 cgo
-      # 声明没跟上 → 链接期 "Undefined symbols: _OBJC_CLASS_$_UTType"。补这一个 framework 就过。
-      # 交叉出 Intel 版时再加 -arch x86_64。
-      CGO_LDFLAGS: ${{ matrix.goos == 'darwin' && (matrix.crosscgo == true && '-arch x86_64 -framework UniformTypeIdentifiers' || '-framework UniformTypeIdentifiers') || '' }}
-      CGO_CFLAGS: ${{ matrix.goos == 'darwin' && matrix.crosscgo == true && '-arch x86_64' || '' }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: go.mod
-          cache: true
+          targets: ${{ matrix.target }}
 
-      - name: 装 UI 版的系统依赖（Linux）
-        if: matrix.variant == 'ui' && matrix.goos == 'linux'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.name }}
+          # target/<triple> 单独缓存，避免不同目标互相污染
+          workspaces: ". -> target"
+
+      - name: 从 Cargo.toml 读版本号
         run: |
+          set -euo pipefail
+          # 单进程 awk：刻意不用 `sed ... | head -1`——pipefail 下 head 提前关闭管道
+          # 会让 sed 收到 SIGPIPE（退出码 141），整步无理由地红。
+          VER=$(awk -F'"' '/^version = "/{print $2; exit}' Cargo.toml)
+          [ -n "$VER" ] || { echo "::error::无法从 Cargo.toml 的 [workspace.package] 读出版本号"; exit 1; }
+          echo "版本号（Cargo.toml）=$VER"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+
+      - name: 交叉链接器（Linux arm64）
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          set -euo pipefail
           sudo apt-get update
-          # wails v2 的 linux 前端是 CGO 实现：缺任何一项都会以
-          # "undefined: Frontend" 的形式炸掉（那是 cgo 文件被排除的症状，不是我们代码的问题）
-          sudo apt-get install -y build-essential gcc pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
-          pkg-config --modversion webkit2gtk-4.1
-          go env CC CGO_ENABLED
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          # ring 等 -sys crate 走 cc crate，需要同前缀的 C 编译器与 ar
+          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar" >> "$GITHUB_ENV"
+          aarch64-linux-gnu-gcc --version | head -1
 
-      - name: 生成 Windows 资源（图标/manifest/版本信息）
-        # go build 不读 build/ 目录：exe 的图标与版本信息只能靠链接期的 .syso 注入。
-        # 不做这一步，Windows 产物就是无图标、无版本信息的通用可执行文件
-        # （1.0.2 及之前正是如此：图标连默认的黑色 W 都没进去，资源目录整块为空）。
-        # rsrc_windows_<arch>.syso 按文件名后缀只对同 arch 的 windows 构建生效，
-        # 其它格（linux/mac、以及 amd64 之外的 windows 架构）完全不受影响。
-        if: matrix.goos == 'windows'
+      - name: 交叉 target（macOS amd64）
+        if: matrix.target == 'x86_64-apple-darwin'
         run: |
-          go install github.com/tc-hib/go-winres@latest
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          VER=$(sed -n 's/^	appVersion[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' app.go | head -1)
-          VER="${VER%-beta}"
-          echo "版本号=$VER"
-          go-winres make --in winres/winres.json --arch "${{ matrix.goarch }}" --out rsrc \
-            --product-version "$VER" --file-version "$VER"
-          ls -la rsrc_windows_*.syso
-          echo "WINRES=已注入图标与版本 $VER" >> "$GITHUB_STEP_SUMMARY"
+          rustup target add x86_64-apple-darwin
+          rustup target list --installed
 
-      - name: 构建
+      - name: 缓存 Tauri CLI 可执行文件（先恢复再安装，装完命中缓存即可跳过编译）
+        if: matrix.variant == 'ui'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/bin/cargo-tauri.exe
+          key: cargo-tauri-${{ runner.os }}-v2
+
+      - name: 装 Tauri CLI
+        if: matrix.variant == 'ui'
         run: |
-          go version
-          if [ "${{ matrix.crosscgo }}" = "true" ]; then
-            # arm64 runner 交叉 Intel：SDK 是 universal 的，clang 带 -arch 就够，
-            # 前提是 CC 本身也带上，否则 go 的外部链接器会退回默认 target。
-            export CC="clang -arch x86_64"
+          set -euo pipefail
+          if ! command -v cargo-tauri >/dev/null 2>&1; then
+            cargo install tauri-cli --version '^2' --locked
           fi
-          # 后缀与 GUI 子系统标志都按"目标平台"判，不按 runner 判：
-          # CLI 的 windows 产物是在 ubuntu runner 上交叉编译出来的，用 RUNNER_OS 判会
-          # 产出一个没有 .exe 的 Windows 可执行文件（启动器和玩家都没法双击/识别）。
-          EXT=""; GUIFLAG=""
-          if [ "${{ matrix.goos }}" = "windows" ]; then EXT=".exe"; fi
-          if [ "${{ matrix.goos }}" = "windows" ] && [ "${{ matrix.variant }}" = "ui" ]; then
-            GUIFLAG="-H windowsgui"   # CLI 反过来：它要留着控制台，启动器按 stdout 读事件
-          fi
-          OUT="dist/VoxLink-${{ matrix.variant == 'ui' && 'UI' || 'CLI' }}-${{ matrix.goos }}-${{ matrix.goarch }}$EXT"
-          mkdir -p dist
-          TAGS=cli
+          cargo tauri --version
+
+      - name: Linux 系统依赖
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
           if [ "${{ matrix.variant }}" = "ui" ]; then
-            TAGS="desktop,production"
-            # ubuntu-24.04 不再提供 webkit2gtk-4.0 的 dev 包，wails 靠这个标签切到 4.1
-            if [ "${{ matrix.goos }}" = "linux" ]; then
-              TAGS="$TAGS,webkit2_41"
-            fi
-          fi
-          if [ "${{ matrix.variant }}" = "ui" ]; then
-            go build -trimpath -tags "$TAGS" -ldflags "-s -w $GUIFLAG" -o "$OUT" .
+            # Tauri v2 的 linux 前端是 WebKitGTK 4.1：缺任何一项都会在链接期炸掉
+            sudo apt-get install -y \
+              build-essential pkg-config file zip \
+              libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev \
+              libayatana-appindicator3-dev libssl-dev patchelf
+            pkg-config --modversion webkit2gtk-4.1
           else
-            go build -trimpath -tags "$TAGS" -ldflags "-s -w" -o "$OUT" .
+            # CLI 纯 Rust：ring/cc 需要 C 编译器，其余无系统库依赖
+            sudo apt-get install -y build-essential pkg-config file zip
           fi
-          ls -la "$OUT"
-          echo "ARTIFACT=$OUT" >> "$GITHUB_ENV"
-          echo "TAGS=$TAGS" >> "$GITHUB_ENV"
 
-      - name: UPX 压缩（只压 CLI；mac 压不动就保留未压缩产物，不硬压）
+      - name: 前端产物自检
+        # frontend/dist 是手写原生页面（入库），Tauri 的 frontendDist 直接指向它。
+        # index.html 引用的脚本必须真的在仓库里：漏提交会让 UI 产物在运行期白屏，
+        # 而不是在构建期报错——这里提前把它变成构建期失败。
+        run: |
+          set -euo pipefail
+          test -f frontend/dist/index.html || { echo "::error::缺少 frontend/dist/index.html"; exit 1; }
+          MISSING=""
+          for src in $(grep -oE 'src="[^"]+\.js"' frontend/dist/index.html | sed -E 's/^src="//; s/"$//'); do
+            rel="frontend/dist/${src#./}"
+            if [ ! -f "$rel" ]; then MISSING="$MISSING $rel"; fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::index.html 引用了仓库中不存在的脚本:$MISSING"
+            exit 1
+          fi
+          echo "前端脚本齐备" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 构建 CLI
         if: matrix.variant == 'cli'
         run: |
+          set -euo pipefail
+          cargo build -p voxlink-cli --release --target "${{ matrix.target }}"
+          EXT=""
+          if [ "${{ matrix.platform }}" = "windows" ]; then EXT=".exe"; fi
+          mkdir -p dist
+          SRC="target/${{ matrix.target }}/release/voxlink${EXT}"
+          OUT="dist/VoxLink-CLI-${{ matrix.platform }}-${{ matrix.arch }}-v${VER}${EXT}"
+          cp "$SRC" "$OUT"
+          ls -la "$OUT"
+          echo "ARTIFACT=$OUT" >> "$GITHUB_ENV"
+          echo "EXT=$EXT" >> "$GITHUB_ENV"
+
+      - name: 构建 UI（Tauri，单文件便携，不出安装包）
+        if: matrix.variant == 'ui'
+        run: |
+          set -euo pipefail
+          cargo tauri build --no-bundle
+          EXT=""
+          if [ "${{ matrix.platform }}" = "windows" ]; then EXT=".exe"; fi
+          SRC="target/release/voxlink-desktop${EXT}"
+          OUT="dist/VoxLink-UI-${{ matrix.platform }}-${{ matrix.arch }}-v${VER}${EXT}"
+          test -f "$SRC" || { echo "::error::未找到 Tauri 产物 $SRC"; ls -la target/release | head -40; exit 1; }
+          cp "$SRC" "$OUT"
+          ls -la "$OUT"
+          echo "ARTIFACT=$OUT" >> "$GITHUB_ENV"
+          echo "EXT=$EXT" >> "$GITHUB_ENV"
+          echo "UI_BUNDLE=无（--no-bundle，单文件便携）" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: UPX 压缩（只压 CLI；压不动就保留未压缩产物，不硬压）
+        if: matrix.variant == 'cli'
+        run: |
+          set -euo pipefail
           case "$RUNNER_OS" in
             Linux) sudo apt-get update && sudo apt-get install -y upx-ucl ;;
-            macOS) brew install upx ;;
+            macOS) brew install upx || true ;;
+            Windows)
+              # choco 只改机器级 PATH，当前进程拿不到：显式补上 bin 目录
+              choco install upx -y --no-progress || true
+              export PATH="/c/ProgramData/chocolatey/bin:$PATH"
+              ;;
           esac
-          # UPX 4.2 对 Mach-O 直接 CantPackException: macOS is currently not supported；
-          # --force-macos 出来的东西不可信，宁可发大一点的包，也不发一个可能跑不起来的包。
-          if upx --best --lzma "$ARTIFACT"; then
+          # UPX 对 Mach-O 支持很差（CantPackException / --force-macos 产物不可信），
+          # 宁可发大一点的包，也不发一个可能跑不起来的包。
+          if command -v upx >/dev/null 2>&1 && upx --best --lzma "$ARTIFACT"; then
             echo "UPX=已压缩（--best --lzma）" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "UPX 不适用该平台，重建一份未压缩的"
-            go build -trimpath -tags cli -ldflags "-s -w" -o "$ARTIFACT" .  # CLI 一律不带 windowsgui
+            # 必须带同一个 --target：否则会按 runner 自己的架构重建，产物静默错架构
+            cargo build -p voxlink-cli --release --target "${{ matrix.target }}"
+            cp "target/${{ matrix.target }}/release/voxlink${EXT}" "$ARTIFACT"
             echo "UPX=未压缩（UPX 不支持该平台/格式）" >> "$GITHUB_STEP_SUMMARY"
           fi
           ls -la "$ARTIFACT"
 
-      - name: 校验 macOS 产物架构（防止 Intel 格静默上传 arm64 包）
-        if: matrix.goos == 'darwin'
+      - name: 校验 Linux arm64 产物架构
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          file "$ARTIFACT"
+          file "$ARTIFACT" | grep -q 'ARM aarch64' || {
+            echo "::error::产物不是 aarch64 ELF"; exit 1; }
+          echo "ARCH=aarch64（已核验）" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 校验 macOS 产物架构（防止静默上传错架构）
+        if: matrix.platform == 'darwin'
         run: |
           file "$ARTIFACT"
           ARCHS=$(lipo -archs "$ARTIFACT")
           echo "lipo -archs = $ARCHS"
-          # Mach-O 的架构名和 Go 的不是一套：amd64 在 lipo 里叫 x86_64（arm64 两边同名）。
-          # 直接拿 GOARCH 去匹配会两边都误报——上一版就是这么把一份好产物判成错架构的。
-          case "${{ matrix.goarch }}" in
+          # Mach-O 的架构名和 Rust target 不是一套：amd64 → x86_64，arm64 同名
+          case "${{ matrix.arch }}" in
             amd64) EXPECT=x86_64 ;;
             arm64) EXPECT=arm64 ;;
-            *) EXPECT=${{ matrix.goarch }} ;;
+            *) EXPECT="${{ matrix.arch }}" ;;
           esac
-          # 交叉/压坏/重建走错架构都会在这里现形，而不是等玩家双击时报
-          # "无法打开，因为此 App 是为这台 Mac 的较旧版本构建"（或反过来）。
           case "$ARCHS" in
-            *"$EXPECTED"*) ;;
-            *) echo "::error::产物架构是 [$ARCHS]，期望 $EXPECTED（GOARCH=${{ matrix.goarch }}）"; exit 1 ;;
+            *"$EXPECT"*) ;;
+            *) echo "::error::产物架构是 [$ARCHS]，期望 $EXPECT（target=${{ matrix.target }}）"; exit 1 ;;
           esac
-          echo "ARCH=$ARCHS（期望 $EXPECTED）" >> "$GITHUB_STEP_SUMMARY"
+          echo "ARCH=$ARCHS（期望 $EXPECT）" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Intel 冒烟（CLI 交叉产物用 Rosetta 真跑一次）
-        # rosetta 格 = 在 arm64 runner 上交叉出来的 darwin/amd64。
-        # 只验"这份 x86_64 Mach-O 能被加载并跑出契约 JSON"，不验 Intel 机器上的 GUI
-        # （UI 版是窗口程序，runner 上没有显示器）；Intel UI 的运行时风险在 Release 正文里如实写明。
+      - name: Intel 冒烟（macOS amd64 交叉产物用 Rosetta 真跑一次）
         if: matrix.variant == 'cli' && matrix.rosetta == true
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license ||
             softwareupdate --install-rosetta --agree-to-license || true
           arch -x86_64 "./$ARTIFACT" describe --json > smoke.json
           test -s smoke.json
-          grep -q '"commands"' smoke.json
+          grep -q '"ok":true' smoke.json
           echo "SMOKE=通过（Rosetta x86_64）" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 冒烟（CLI 版在所属平台上真跑一次：压坏了必须在这里暴露，而不是在玩家机器上）
-        # UI 版不跑：它是窗口程序，runner 上没有显示器，而且 -H windowsgui 不写 stdout。
-        # UI 的可用性由本机（Windows）实跑验证，见发布说明。
+      - name: 冒烟（CLI 在所属平台真跑一次：压坏了必须在这里暴露）
+        # UI 是窗口程序，runner 上没有显示器；UI 可用性靠本机与玩家实跑验证。
         if: matrix.variant == 'cli' && matrix.native == true
         run: |
           "./$ARTIFACT" describe --json > smoke.json
           test -s smoke.json
-          grep -q '"commands"' smoke.json
-          echo "SMOKE=通过（$RUNNER_OS / ${{ matrix.variant }}）" >> "$GITHUB_STEP_SUMMARY"
+          grep -q '"ok":true' smoke.json
+          grep -q '"capabilities"' smoke.json
+          echo "SMOKE=通过（$RUNNER_OS / CLI）" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 打包（CLI 产物给 zip，UI 产物原样上传）
+      - name: 打包（CLI 产物给 zip，UI 单文件原样上传）
         run: |
+          set -euo pipefail
           NAME=$(basename "$ARTIFACT")
-          if [ "${{ matrix.variant }}" = "cli" ]; then
-            zip -j "dist/${NAME}.zip" "$ARTIFACT" || true
+          if [ "${{ matrix.variant }}" != "cli" ]; then
+            echo "UI 不打包：单文件便携产物直接上传" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          # windows runner 默认没有 zip 命令：依次退到 7z / Compress-Archive
+          if command -v zip >/dev/null 2>&1; then
+            zip -j "dist/${NAME}.zip" "$ARTIFACT"
+          elif command -v 7z >/dev/null 2>&1; then
+            7z a -tzip "dist/${NAME}.zip" "$ARTIFACT" >/dev/null
+          else
+            powershell -NoProfile -Command \
+              "Compress-Archive -LiteralPath '$ARTIFACT' -DestinationPath 'dist/${NAME}.zip' -Force"
+          fi
+          ls -la "dist/${NAME}.zip"
 
-      - name: 产物大小与口径进摘要
+      - name: 产物大小进摘要
         run: |
           SIZE=$(wc -c < "$ARTIFACT")
-          echo "| ${{ matrix.name }} | $SIZE 字节 | tags=$TAGS | ${{ matrix.variant }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| ${{ matrix.name }} | $SIZE 字节 | ${{ matrix.variant }} |" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: voxlink-${{ matrix.name }}
           path: dist/*
+          if-no-files-found: error
 
   release:
     needs: build
@@ -286,15 +366,23 @@ jobs:
 
       - name: 汇总与校验和
         run: |
+          set -euo pipefail
+          VER=$(awk -F'"' '/^version = "/{print $2; exit}' Cargo.toml)
+          [ -n "$VER" ] || { echo "::error::无法从 Cargo.toml 读出版本号"; exit 1; }
           mkdir -p out
           find artifacts -maxdepth 1 -type f -exec cp {} out/ \;
-          cd out && sha256sum * > SHA256SUMS.txt && ls -la
+          cd out
+          # 只对 VoxLink-* 取摘要：避免把上一次（或本次）生成的校验和文件自身算进去
+          sha256sum VoxLink-* > "SHA256SUMS-v${VER}.txt"
+          echo "CHECKSUM=SHA256SUMS-v${VER}.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "SHA256SUMS-v${VER}.txt"
+          ls -la
 
       # 正文主体来自仓库里的 changelog-<版本>.md（纯 delta，无下载说明），
       # 下载/平台说明由这里统一追加，避免每版手写、也避免忘写。
-      # 1.0.2 曾因 body 是写死的模板、与 1.0.0 逐字节相同而漏掉整版更新内容。
       - name: 组装发布说明
         run: |
+          set -euo pipefail
           VERSION="${{ github.event.inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"      # 兼容 v1.0.2 形态的标签
           NOTES="changelog-${VERSION}.md"
@@ -310,10 +398,12 @@ jobs:
 
           ## 下载说明
 
-          - `VoxLink-UI-*` 是图形界面版，双击即用；`VoxLink-CLI-*` 是无窗口版，给启动器集成，命令行调用、事件走 ndjson。
-          - CLI 版经 UPX 压缩，个别杀软可能误报；每个文件的 SHA256 见 `SHA256SUMS.txt`。
+          - `VoxLink-UI-*` 是图形界面版，单文件便携，双击即用，不写注册表、不装安装包；`VoxLink-CLI-*` 是无窗口版，给启动器集成，命令行调用、事件走 ndjson。
+          - CLI 版经 UPX 压缩，个别杀软可能误报；每个文件的 SHA256 见 `SHA256SUMS-v*.txt`。
           - 平台：Windows(x64) / Linux(x64、arm64) / macOS(Apple Silicon、Intel)。
-          - macOS `darwin-arm64` 在 Apple Silicon 上原生构建；`darwin-amd64`（Intel）在 arm64 runner 上交叉编译，CLI 版已在 Rosetta 下实跑验证，UI 版只做过架构与链接的静态核验，若打不开请改用 `darwin-arm64` 或反馈。
+          - `VoxLink-UI-windows-amd64` 只提供便携 exe（不提供 MSI/EXE 安装包）。
+          - macOS `darwin-arm64` 在 Apple Silicon 上原生构建；`darwin-amd64`（Intel）在 arm64 runner 上交叉编译，CLI 版已在 Rosetta 下实跑验证，若打不开请改用 `darwin-arm64` 或反馈。
+          - Linux arm64 产物为交叉编译；Linux 桌面版需要系统具备 GTK3 + WebKitGTK 4.1 运行库。
           EOF
           cat release-body.md
 
@@ -325,3 +415,112 @@ jobs:
           draft: ${{ github.event.inputs.draft == 'true' }}
           files: out/*
           body_path: release-body.md
+
+# ============================================================================
+# 以下是 **Go/Wails 版**的 release 流水线（已停用，仅保留作对照，不参与任何运行）。
+# 真身见 git 历史 commit 80f9a28。Go 源码从仓库移除后，整块删除。
+#
+# jobs:
+#   build:
+#     strategy:
+#       fail-fast: false
+#       matrix:
+#         include:
+#           - name: cli-windows-amd64
+#             variant: cli
+#             os: ubuntu-latest
+#             goos: windows
+#             goarch: amd64
+#           - name: cli-linux-amd64
+#             variant: cli
+#             os: ubuntu-latest
+#             goos: linux
+#             goarch: amd64
+#             native: true
+#           - name: cli-linux-arm64
+#             variant: cli
+#             os: ubuntu-latest
+#             goos: linux
+#             goarch: arm64
+#           - name: cli-macos-arm64
+#             variant: cli
+#             os: macos-latest
+#             goos: darwin
+#             goarch: arm64
+#             native: true
+#           - name: cli-macos-amd64
+#             variant: cli
+#             os: macos-latest
+#             goos: darwin
+#             goarch: amd64
+#             rosetta: true
+#             continue-on-error: true
+#           - name: ui-windows-amd64
+#             variant: ui
+#             os: windows-latest
+#             goos: windows
+#             goarch: amd64
+#             native: true
+#           - name: ui-linux-amd64
+#             variant: ui
+#             os: ubuntu-latest
+#             goos: linux
+#             goarch: amd64
+#             native: true
+#           - name: ui-macos-arm64
+#             variant: ui
+#             os: macos-latest
+#             goos: darwin
+#             goarch: arm64
+#             native: true
+#           - name: ui-macos-amd64
+#             variant: ui
+#             os: macos-latest
+#             goos: darwin
+#             goarch: amd64
+#             crosscgo: true
+#             continue-on-error: true
+#
+#     runs-on: ${{ matrix.os }}
+#     env:
+#       GOOS: ${{ matrix.goos }}
+#       GOARCH: ${{ matrix.goarch }}
+#       CGO_ENABLED: ${{ matrix.variant == 'ui' && matrix.goos != 'windows' && '1' || '0' }}
+#
+#     steps:
+#       - uses: actions/checkout@v4
+#
+#       - uses: actions/setup-go@v5
+#         with:
+#           go-version-file: go.mod
+#           cache: true
+#
+#       - name: 装 UI 版的系统依赖（Linux）
+#         if: matrix.variant == 'ui' && matrix.goos == 'linux'
+#         run: |
+#           sudo apt-get update
+#           sudo apt-get install -y build-essential gcc pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
+#
+#       - name: 生成 Windows 资源（图标/manifest/版本信息）
+#         if: matrix.goos == 'windows'
+#         run: |
+#           go install github.com/tc-hib/go-winres@latest
+#           export PATH="$(go env GOPATH)/bin:$PATH"
+#           VER=$(sed -n 's/^	appVersion[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' app.go | head -1)
+#           go-winres make --in winres/winres.json --arch "${{ matrix.goarch }}" --out rsrc \
+#             --product-version "$VER" --file-version "$VER"
+#
+#       - name: 构建
+#         run: |
+#           TAGS=cli
+#           if [ "${{ matrix.variant }}" = "ui" ]; then TAGS="desktop,production"; fi
+#           go build -trimpath -tags "$TAGS" -ldflags "-s -w" -o "$OUT" .
+#
+#       - name: UPX 压缩（只压 CLI）
+#         if: matrix.variant == 'cli'
+#         run: upx --best --lzma "$ARTIFACT" || go build -trimpath -tags cli -ldflags "-s -w" -o "$ARTIFACT" .
+#
+#       - name: 冒烟（CLI 版在所属平台上真跑一次）
+#         if: matrix.variant == 'cli' && matrix.native == true
+#         run: ./"$ARTIFACT" describe --json > smoke.json && grep -q '"commands"' smoke.json
+# ============================================================================
