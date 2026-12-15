@@ -21,7 +21,7 @@ pub const COVERAGE_OBSERVE_MS: i64 = 5_000;
 pub const MIN_PUNCH_MS: i64 = 1_500;
 
 /// 判据输入。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TriggerInput {
     pub punch_ms: i64,
     /// 同公网 IP 且回环探测确认打不通；歧义时必须传 false。
@@ -36,21 +36,6 @@ pub struct TriggerInput {
     /// 首轮扫描完成时刻（单调钟）；0=未知。
     pub first_sweep_done_ms: i64,
     pub now_ms: i64,
-}
-
-impl Default for TriggerInput {
-    fn default() -> Self {
-        Self {
-            punch_ms: 0,
-            same_ip_unreachable: false,
-            dead_nat_combo: false,
-            peer_confirmed_punching: false,
-            recv_ever: false,
-            first_sweep_done: false,
-            first_sweep_done_ms: 0,
-            now_ms: 0,
-        }
-    }
 }
 
 /// 返回触发原因；None 表示继续打洞。

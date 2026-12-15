@@ -839,7 +839,7 @@ mod tests {
     #[test]
     fn player_relay_scans_port_range() {
         // 端口预测必须覆盖 target±range，而不是只打一个端口。
-        assert!(RELAY_PORT_PREDICTION_RANGE > 0);
+        const { assert!(RELAY_PORT_PREDICTION_RANGE > 0) };
         let base: i32 = 40000;
         let mut count = 0;
         for offset in 0..=RELAY_PORT_PREDICTION_RANGE {

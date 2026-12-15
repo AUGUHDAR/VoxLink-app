@@ -876,17 +876,22 @@ pub fn launch_update_script(script: &Path) -> Result<(), String> {
         extern "C" {
             fn setsid() -> i32;
         }
-        std::process::Command::new("/bin/sh")
+        let mut command = std::process::Command::new("/bin/sh");
+        command
             .arg(&script)
             .current_dir(parent)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .pre_exec(|| {
-                // setsid 让更新脚本脱离当前会话，父进程退出后继续跑
+            .stderr(std::process::Stdio::null());
+        // pre_exec 是 unsafe fn（子进程 fork 前的钩子）：闭包里只调 setsid，
+        // 让更新脚本脱离当前会话，父进程退出后继续跑。
+        unsafe {
+            command.pre_exec(|| {
                 unsafe { setsid() };
                 Ok(())
-            })
+            });
+        }
+        command
             .spawn()
             .map(|_| ())
             .map_err(|error| format!("LAUNCH: {error}"))

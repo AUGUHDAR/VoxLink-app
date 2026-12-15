@@ -945,7 +945,7 @@ fn compute_diff_with_gate(
         if unknown.is_object() {
             output
                 .manual_entries
-                .push(ModSyncEntry::from_unknown_object(&unknown));
+                .push(ModSyncEntry::from_unknown_object(unknown));
         } else if let Some(name) = unknown.as_str() {
             output
                 .manual_entries

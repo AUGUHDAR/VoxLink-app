@@ -109,9 +109,7 @@ impl SignalCursor {
 
     pub fn accept(&self, payload: &Value) -> Option<(i64, Vec<SignalMessage>)> {
         // 仅数组批次可推进游标。
-        let Some(raw_list) = payload.get("s").and_then(Value::as_array) else {
-            return None;
-        };
+        let raw_list = payload.get("s").and_then(Value::as_array)?;
         let previous = self.since.load(Ordering::Acquire);
         let mut next = previous;
         let mut messages = Vec::with_capacity(raw_list.len());

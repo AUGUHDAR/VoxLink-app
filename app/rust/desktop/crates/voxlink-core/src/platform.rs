@@ -63,7 +63,7 @@ async fn collect_mc_ports() -> Result<Vec<McPort>, CoreError> {
             .map_err(|error| process_error("Linux", "扫描监听端口", error))??;
     Ok(listeners
         .into_iter()
-        .filter(|entry| linux::is_mc_process_line(&entry.command_line))
+        .filter(|entry| is_mc_process_line(&entry.command_line))
         .map(|entry| McPort {
             port: entry.port,
             pid: entry.pid,
