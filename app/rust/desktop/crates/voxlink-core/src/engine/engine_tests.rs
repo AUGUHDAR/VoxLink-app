@@ -986,10 +986,42 @@ impl Engine {
 
 // ---- TCP SimOpen（tcp_punch.go 等价）----
 
+/// SimOpen 测试拓扑能否在**本机**构造。
+///
+/// 生产语义是「同端口、不同 IP」两端同时打洞（ModSync/TCP 直连路径）。
+/// 同机复现需要第二个环回地址：Windows 的 lo 是 /8（127.0.0.2 可用）；
+/// Linux 的 loopback 连接要求源 IP 等于目的 IP，且 SO_REUSEADDR 不允许
+/// bind 一个已在 LISTEN 的端口 → 同端口拓扑在 Linux 上根本构造不出来。
+/// 这里用真实往返探测，不靠猜平台行为：能通就用，不能就跳过这两个用例。
+/// 生产环境是不同机器，不受单机环回限制。
+fn simopen_topology_available() -> bool {
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    let Ok(remote) = TcpListener::bind(("127.0.0.2", 0)) else {
+        return false;
+    };
+    let port = remote.local_addr().map(|addr| addr.port()).unwrap_or(0);
+    let target = SocketAddr::from(([127, 0, 0, 2], port));
+    let accept = std::thread::spawn(move || remote.accept().ok());
+    // 本端 bind 同端口（同 IP 不同 IP 的差别只在这里），再 connect 到远端。
+    let Ok(local) = TcpListener::bind(("127.0.0.1", port)) else {
+        return false;
+    };
+    drop(local);
+    let connected = TcpStream::connect_timeout(&target, Duration::from_secs(2)).is_ok();
+    if connected {
+        let _ = accept.join();
+    }
+    connected
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tcp_simopen_both_sides_bind_same_port_and_meet() {
     let _lock = crate::loopback_test_lock().await;
     // 远端绑定 127.0.0.2，本端绑定 127.0.0.1，避免同机同端口冲突。
+    if !simopen_topology_available() {
+        eprintln!("跳过：本网卡配置不支持「同端口不同 IP」的环回拓扑（Linux 常见）");
+        return;
+    }
     let remote = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
     let port = remote.local_addr().unwrap().port();
     let accept = tokio::spawn(async move {
@@ -1018,6 +1050,10 @@ async fn tcp_simopen_both_sides_bind_same_port_and_meet() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_simopen_keeps_listener_ready_while_connect_retries() {
     let _lock = crate::loopback_test_lock().await;
+    if !simopen_topology_available() {
+        eprintln!("跳过：本网卡配置不支持「同端口不同 IP」的环回拓扑（Linux 常见）");
+        return;
+    }
     let remote = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
     let port = remote.local_addr().unwrap().port();
     let accept = tokio::spawn(async move {

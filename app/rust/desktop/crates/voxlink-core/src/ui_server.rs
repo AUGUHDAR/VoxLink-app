@@ -953,7 +953,12 @@ mod tests {
     #[test]
     fn filename_sanitization_blocks_paths() {
         assert_eq!(sanitize_file_name("../../secret.txt"), "secret.txt");
+        // Windows 的 Path::file_name 把 ':' 当驱动器分隔符（"a:b*.jar" → "b*.jar"），
+        // Unix 上 ':' 只是普通字符 → 断言按平台走。
+        #[cfg(windows)]
         assert_eq!(sanitize_file_name("a:b*.jar"), "b_.jar");
+        #[cfg(unix)]
+        assert_eq!(sanitize_file_name("a:b*.jar"), "a_b_.jar");
     }
 
     #[test]
@@ -986,11 +991,13 @@ mod tests {
         assert_eq!(entries[2]["name"], "z.jar");
         assert!(entries.iter().all(|entry| entry.get("path").is_some()));
 
+        // 不存在的路径必须被拒。用 home 下的不存在子目录：它一定在允许根内
+        // （走 is_dir 短路），不依赖 temp_dir 在各平台的差异。
         let denied = serde_json::to_value(fs_list(
-            &serde_json::json!({"path": std::env::temp_dir().join("voxlink-denied").join("missing")}).to_string(),
+            &serde_json::json!({"path": root.join("mods-missing").to_string_lossy()}).to_string(),
         ))
         .unwrap();
-        assert_eq!(denied["ok"], false);
+        assert_eq!(denied["ok"], false, "不存在的目录应被拒：{denied}");
         assert!(!path_under_roots(
             &root.join("mods-evil"),
             std::slice::from_ref(&root)
