@@ -238,7 +238,9 @@ jobs:
         if: matrix.variant == 'ui'
         run: |
           set -euo pipefail
-          cargo tauri build --no-bundle
+          # tauri.conf.json 在 app/rust/desktop/src-tauri，cargo tauri 必须在它所在目录跑；
+          # 产物仍落在 workspace 根 target/ 下（Cargo workspace 共享 target）。
+          ( cd app/rust/desktop/src-tauri && cargo tauri build --no-bundle )
           EXT=""
           if [ "${{ matrix.platform }}" = "windows" ]; then EXT=".exe"; fi
           SRC="target/release/voxlink-desktop${EXT}"
