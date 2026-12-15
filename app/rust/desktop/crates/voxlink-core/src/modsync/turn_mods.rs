@@ -67,9 +67,7 @@ pub fn pick_base_url(nodes: &Value) -> Option<String> {
             continue;
         }
         let base = format!("http://{host}:{port}");
-        let is_dead = dead
-            .iter()
-            .any(|(b, until)| b == &base && *until > now);
+        let is_dead = dead.iter().any(|(b, until)| b == &base && *until > now);
         if is_dead {
             continue;
         }
@@ -99,7 +97,9 @@ pub fn worth_uploading(size: u64) -> bool {
 pub fn valid_room_code(room: &str) -> bool {
     let bytes = room.as_bytes();
     if bytes.len() == 6 {
-        return bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        return bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
     }
     if bytes.len() == 7 && room.starts_with("HL") {
         return bytes[2..]
@@ -145,12 +145,7 @@ pub fn find_local_jar_by_sha1(mods_dir: &Path, sha1: &str) -> Option<std::path::
 
 /// 房主响应 `mods_fetch_request`：按 sha1 找到本地 jar 并上传到节点。
 /// 对齐 Java `TurnModsClient.serveFetchRequest`：找不到或超上限都算失败。
-pub async fn serve_fetch_request(
-    base_url: &str,
-    room: &str,
-    mods_dir: &Path,
-    sha1: &str,
-) -> bool {
+pub async fn serve_fetch_request(base_url: &str, room: &str, mods_dir: &Path, sha1: &str) -> bool {
     let key = sha1.to_ascii_lowercase();
     if base_url.is_empty() || key.len() != 40 {
         return false;
@@ -301,7 +296,10 @@ mod tests {
             {"host": "1.2.3.4", "port": 47000},
             {"host": "5.6.7.8", "port": 37000}
         ]);
-        assert_eq!(pick_base_url(&nodes).as_deref(), Some("http://1.2.3.4:47000"));
+        assert_eq!(
+            pick_base_url(&nodes).as_deref(),
+            Some("http://1.2.3.4:47000")
+        );
     }
 
     #[test]

@@ -478,10 +478,7 @@ mod tests {
             {
                 let stamp = index as i64 + 1;
                 assert_eq!(
-                    dispatcher.dispatch(&batch(
-                        vec![message(signal_type, "server", stamp)],
-                        stamp
-                    )),
+                    dispatcher.dispatch(&batch(vec![message(signal_type, "server", stamp)], stamp)),
                     1,
                     "{role:?} 必须收 server 的 {signal_type}"
                 );
@@ -499,20 +496,15 @@ mod tests {
 
     #[test]
     fn peer_source_gates_host_conn_signals() {
-        let known = Arc::new(std::sync::Mutex::new(
-            std::collections::HashSet::from(["peer-a".to_owned()]),
-        ));
+        let known = Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
+            "peer-a".to_owned(),
+        ])));
         let dispatcher = SignalDispatcher::new(Role::Host, 0);
         let source = known.clone();
-        dispatcher.set_peer_source(Arc::new(move |peer| {
-            source.lock().unwrap().contains(peer)
-        }));
+        dispatcher.set_peer_source(Arc::new(move |peer| source.lock().unwrap().contains(peer)));
         dispatcher.set_handlers(recording_handlers().0);
         assert_eq!(
-            dispatcher.dispatch(&batch(
-                vec![message("punch_info", "stranger", 1)],
-                1
-            )),
+            dispatcher.dispatch(&batch(vec![message("punch_info", "stranger", 1)], 1)),
             0,
             "陌生来源必须拦"
         );

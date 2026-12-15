@@ -65,13 +65,6 @@ pub use modrinth::{
     ModrinthClient, ModrinthPermanentError, MODRINTH_API, MODRINTH_MIRROR_API,
     MODRINTH_MIRROR_TIMEOUT, MODRINTH_TIMEOUT,
 };
-pub use turn_mods::{
-    download_url_if_cached, find_local_jar_by_sha1, mark_node_dead, pick_base_url,
-    probe as turn_mods_probe, serve_fetch_request, upload as turn_mods_upload,
-    upload_unknown_mods as turn_upload_unknown_mods,
-    valid_room_code as turn_valid_room_code, worth_uploading as turn_worth_uploading,
-    MAX_FILE_BYTES as TURN_MODS_MAX_FILE_BYTES,
-};
 pub use resolver::{
     accept_match, apply_meta, bucket_of, key_of,
     normalize_file_name as resolver_normalize_file_name, pick_candidate, required_project_ids,
@@ -79,4 +72,10 @@ pub use resolver::{
     MODSYNC_BUCKET_DOWNLOADABLE, MODSYNC_BUCKET_INCOMPATIBLE, MODSYNC_BUCKET_NOT_FOUND,
     MODSYNC_MAX_DEP_ADD, MODSYNC_MAX_NET_FAILURES, MODSYNC_MAX_PER_MINUTE,
     MODSYNC_MAX_RESOLVE_DEP_DEPTH, MODSYNC_RESOLVE_POOL_SIZE, MODSYNC_RESOLVE_WINDOW,
+};
+pub use turn_mods::{
+    download_url_if_cached, find_local_jar_by_sha1, mark_node_dead, pick_base_url,
+    probe as turn_mods_probe, serve_fetch_request, upload as turn_mods_upload,
+    upload_unknown_mods as turn_upload_unknown_mods, valid_room_code as turn_valid_room_code,
+    worth_uploading as turn_worth_uploading, MAX_FILE_BYTES as TURN_MODS_MAX_FILE_BYTES,
 };

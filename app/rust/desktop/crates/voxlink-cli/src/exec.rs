@@ -196,13 +196,19 @@ async fn create_room(app: &App, payload: &str) -> Envelope {
         loader: string_field(&value, "loader"),
         game_version: string_field(&value, "gameVersion"),
         client_tag: string_field(&value, "clientTag"),
-        max_players: value.get("maxPlayers").and_then(Value::as_i64).map(|v| v as i32),
+        max_players: value
+            .get("maxPlayers")
+            .and_then(Value::as_i64)
+            .map(|v| v as i32),
         auth_type: string_field(&value, "authType"),
         protocol_version: value
             .get("protocolVersion")
             .and_then(Value::as_i64)
             .map(|v| v as i32),
-        peer_port: value.get("peerPort").and_then(Value::as_i64).map(|v| v as u16),
+        peer_port: value
+            .get("peerPort")
+            .and_then(Value::as_i64)
+            .map(|v| v as u16),
     };
     match app
         .state

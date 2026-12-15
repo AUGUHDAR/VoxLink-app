@@ -235,7 +235,12 @@ fn segment_count_matches_step() {
 #[test]
 fn build_candidates_excludes_oversize_relay() {
     let data = body_bytes(9 * 1024 * 1024);
-    let mut req = req_for("http://origin/a.jar".into(), std::env::temp_dir(), &data, "a.jar");
+    let mut req = req_for(
+        "http://origin/a.jar".into(),
+        std::env::temp_dir(),
+        &data,
+        "a.jar",
+    );
     req.extra_sources = vec!["http://relay/a.jar".into()];
     req.extra_source_max_bytes = 4 * 1024 * 1024;
 
@@ -250,12 +255,20 @@ fn build_candidates_excludes_oversize_relay() {
 #[test]
 fn build_candidates_keeps_relay_when_within_cap() {
     let data = body_bytes(2 * 1024 * 1024);
-    let mut req = req_for("http://origin/a.jar".into(), std::env::temp_dir(), &data, "a.jar");
+    let mut req = req_for(
+        "http://origin/a.jar".into(),
+        std::env::temp_dir(),
+        &data,
+        "a.jar",
+    );
     req.extra_sources = vec!["http://relay/a.jar".into()];
     req.extra_source_max_bytes = 4 * 1024 * 1024;
 
     let got = build_candidates(&req);
-    assert!(got.iter().any(|u| u.contains("relay")), "未超限中继必须保留");
+    assert!(
+        got.iter().any(|u| u.contains("relay")),
+        "未超限中继必须保留"
+    );
 }
 
 #[test]
@@ -318,7 +331,12 @@ async fn segmented_download_completes_and_verifies() {
     let data = body_bytes(6 * 1024 * 1024);
     let dir = temp_dir("ok");
     let server = RangeServer::start(data.clone(), 0);
-    let req = req_for(format!("{}/file.jar", server.url), dir.clone(), &data, "seg.jar");
+    let req = req_for(
+        format!("{}/file.jar", server.url),
+        dir.clone(),
+        &data,
+        "seg.jar",
+    );
 
     let client = reqwest::Client::new();
     let got = download_file(&client, &req, no_abort(), progress(), None)
@@ -326,7 +344,11 @@ async fn segmented_download_completes_and_verifies() {
         .expect("下载应成功");
 
     assert_eq!(got, data.len() as i64);
-    assert_eq!(std::fs::read(dir.join("seg.jar")).unwrap(), data, "内容必须一致");
+    assert_eq!(
+        std::fs::read(dir.join("seg.jar")).unwrap(),
+        data,
+        "内容必须一致"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -335,7 +357,12 @@ async fn segmented_rejects_bad_hash() {
     let data = body_bytes(3 * 1024 * 1024);
     let dir = temp_dir("bad");
     let server = RangeServer::start(data.clone(), 0);
-    let mut req = req_for(format!("{}/file.jar", server.url), dir.clone(), &data, "bad.jar");
+    let mut req = req_for(
+        format!("{}/file.jar", server.url),
+        dir.clone(),
+        &data,
+        "bad.jar",
+    );
     req.expected_sha512 = "0".repeat(128);
 
     let client = reqwest::Client::new();
@@ -351,7 +378,12 @@ async fn slow_single_source_must_finish() {
     let data = body_bytes(1024 * 1024);
     let dir = temp_dir("slow");
     let server = RangeServer::start(data.clone(), 20);
-    let mut req = req_for(format!("{}/file.jar", server.url), dir.clone(), &data, "slow.jar");
+    let mut req = req_for(
+        format!("{}/file.jar", server.url),
+        dir.clone(),
+        &data,
+        "slow.jar",
+    );
     req.expected_sha512 = String::new();
     req.expected_sha1 = sha1_of(&data);
 
@@ -395,7 +427,12 @@ async fn incapable_relay_falls_back_without_failure() {
     let relay = RangeServer::start_with(data.clone(), 0, Mode::TooLarge);
     let origin = RangeServer::start(data.clone(), 0);
 
-    let mut req = req_for(format!("{}/file.jar", origin.url), dir.clone(), &data, "mix.jar");
+    let mut req = req_for(
+        format!("{}/file.jar", origin.url),
+        dir.clone(),
+        &data,
+        "mix.jar",
+    );
     req.extra_sources = vec![format!("{}/file.jar", relay.url)];
     req.extra_source_max_bytes = 0;
 
@@ -412,7 +449,12 @@ async fn already_verified_file_is_reused() {
     let dir = temp_dir("reuse");
     std::fs::write(dir.join("have.jar"), &data).unwrap();
 
-    let req = req_for("http://127.0.0.1:1/none.jar".into(), dir.clone(), &data, "have.jar");
+    let req = req_for(
+        "http://127.0.0.1:1/none.jar".into(),
+        dir.clone(),
+        &data,
+        "have.jar",
+    );
     let client = reqwest::Client::new();
     let got = download_file(&client, &req, no_abort(), progress(), None)
         .await
@@ -438,7 +480,11 @@ async fn mirror_hash_header_skips_body_transfer() {
         .await
         .expect("镜像头命中本地同文件应直接成功");
     assert_eq!(got, data.len() as i64);
-    assert_eq!(server.hits.load(Ordering::Acquire), 1, "只发一次头请求，不下载正文");
+    assert_eq!(
+        server.hits.load(Ordering::Acquire),
+        1,
+        "只发一次头请求，不下载正文"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -447,7 +493,12 @@ async fn abort_flag_stops_download() {
     let data = body_bytes(8 * 1024 * 1024);
     let dir = temp_dir("abort");
     let server = RangeServer::start(data.clone(), 30);
-    let req = req_for(format!("{}/file.jar", server.url), dir.clone(), &data, "abort.jar");
+    let req = req_for(
+        format!("{}/file.jar", server.url),
+        dir.clone(),
+        &data,
+        "abort.jar",
+    );
 
     let flag = Arc::new(AtomicBool::new(false));
     let f = flag.clone();

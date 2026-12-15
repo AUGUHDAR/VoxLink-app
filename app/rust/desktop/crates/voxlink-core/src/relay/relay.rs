@@ -383,7 +383,6 @@ async fn copy_half(
     }
 }
 
-
 /// 中继子通道号（1..7）占用表。与模组端 ConnectionManager.relayMuxChansInUse 同语义。
 static MUX_CHANNELS_IN_USE: std::sync::OnceLock<Mutex<std::collections::HashSet<u8>>> =
     std::sync::OnceLock::new();

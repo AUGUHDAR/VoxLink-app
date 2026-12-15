@@ -44,9 +44,14 @@ build_rust() { # <rust-target> <outfile>
 CLI64="$DIST/VoxLink-CLI-android-arm64-v$APP_VERSION"
 CLI32="$DIST/VoxLink-CLI-android-armv7a-v$APP_VERSION"
 CLIX86="$DIST/VoxLink-CLI-android-x86_64-TEST-v$APP_VERSION"
-build_rust aarch64-linux-android "$CLI64"
-build_rust armv7-linux-androideabi "$CLI32"
-build_rust x86_64-linux-android "$CLIX86"
+# SKIP_RUST_BUILD=1：引擎二进制已是最新时跳过交叉编译（省约 10 分钟）
+if [ "${SKIP_RUST_BUILD:-0}" = "1" ]; then
+  echo "== 跳过 Rust 交叉编译（SKIP_RUST_BUILD=1）=="
+else
+  build_rust aarch64-linux-android "$CLI64"
+  build_rust armv7-linux-androideabi "$CLI32"
+  build_rust x86_64-linux-android "$CLIX86"
+fi
 
 # ---- 2) 引擎二进制拷进 APK jniLibs(命名 lib*.so 才会被解压到 nativeLibraryDir) ----
 rm -rf "$JNILIB"
@@ -70,7 +75,8 @@ if [ ! -f "$ANDROID_ROOT/keystore.properties" ]; then
 fi
 
 # ---- 3.5) ASCII 暂存目录构建（aapt2/lint 对中文路径硬伤：仓库在“桌面”下） ----
-STAGE="${VOXLINK_ANDROID_STAGE:-$ANDROID_ROOT/.stage}"
+# 暂存目录必须在 ANDROID_ROOT 之外：放在里面的话 cp -r "$ANDROID_ROOT/." 会往自己里拷。
+STAGE="${VOXLINK_ANDROID_STAGE:-D:/Cache/voxlink-android-stage}"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp -r "$ANDROID_ROOT/." "$STAGE/"

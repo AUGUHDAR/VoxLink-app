@@ -54,7 +54,11 @@ pub fn candidates(url: &str, use_mirror: bool, extra: &[String]) -> Vec<String> 
         if let Some(host) = parsed.host_str() {
             let host = host.to_ascii_lowercase();
             if host == EDGE_CDN || host == MEDIAFILEZ_CDN {
-                let alt = if host == EDGE_CDN { MEDIAFILEZ_CDN } else { EDGE_CDN };
+                let alt = if host == EDGE_CDN {
+                    MEDIAFILEZ_CDN
+                } else {
+                    EDGE_CDN
+                };
                 if let Some(swapped) = swap_host(url, alt) {
                     push(swapped);
                 }
@@ -155,17 +159,24 @@ impl SourcePool {
         let mut guard = self.samples.lock().unwrap_or_else(|e| e.into_inner());
         let sample_of = |key: &str| -> Sample { guard.get(key).cloned().unwrap_or_default() };
 
-        let trial = urls.iter().find(|u| {
-            let s = sample_of(&Self::key(u));
-            s.trials < TRIALS_PER_SOURCE && s.failures == 0
-        }).cloned();
+        let trial = urls
+            .iter()
+            .find(|u| {
+                let s = sample_of(&Self::key(u));
+                s.trials < TRIALS_PER_SOURCE && s.failures == 0
+            })
+            .cloned();
 
         let mut sorted: Vec<String> = urls.to_vec();
         sorted.sort_by(|a, b| {
             let at = trial.as_deref() == Some(a.as_str());
             let bt = trial.as_deref() == Some(b.as_str());
             if at != bt {
-                return if at { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                return if at {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
             }
             let ca = sample_of(&Self::key(a)).cost(size);
             let cb = sample_of(&Self::key(b)).cost(size);
@@ -205,7 +216,10 @@ impl SourcePool {
     /// 该源是否已被判定为不可用（连续多次失败）。
     pub fn is_dead(&self, url: &str) -> bool {
         let guard = self.samples.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(&Self::key(url)).map(|s| s.failures >= 4).unwrap_or(false)
+        guard
+            .get(&Self::key(url))
+            .map(|s| s.failures >= 4)
+            .unwrap_or(false)
     }
 }
 

@@ -18,8 +18,7 @@ use crate::relay::candidates::{
 use crate::relay::lock;
 use crate::relay::relay_core::{
     allocate_relay_mux_chan, has_capability, int_field, parse_socket, str_field, PunchRequest,
-    Puncher, RelayBridge, RelayLeg, RelayResult, RelaySession, Signaling,
-    StreamFactory, Transport,
+    Puncher, RelayBridge, RelayLeg, RelayResult, RelaySession, Signaling, StreamFactory, Transport,
     RELAY_MUX_CAPABILITY,
 };
 

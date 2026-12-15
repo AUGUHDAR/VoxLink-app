@@ -145,7 +145,10 @@ impl ModrinthClient {
     ) -> std::collections::HashMap<String, Value> {
         use futures_util::stream::{self, StreamExt};
 
-        let chunks: Vec<Vec<String>> = sha1_list.chunks(MODRINTH_CHUNK).map(<[String]>::to_vec).collect();
+        let chunks: Vec<Vec<String>> = sha1_list
+            .chunks(MODRINTH_CHUNK)
+            .map(<[String]>::to_vec)
+            .collect();
         let results = stream::iter(chunks)
             .map(|chunk| async move {
                 let body = serde_json::json!({"hashes":chunk,"algorithm":"sha1"}).to_string();
@@ -188,7 +191,11 @@ impl ModrinthClient {
                         .into_iter()
                         .filter_map(|value| {
                             let id = jstr(&value, "id");
-                            if id.is_empty() { None } else { Some((id, value)) }
+                            if id.is_empty() {
+                                None
+                            } else {
+                                Some((id, value))
+                            }
                         })
                         .collect::<Vec<_>>(),
                     _ => Vec::new(),

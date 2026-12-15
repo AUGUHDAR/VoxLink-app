@@ -77,12 +77,9 @@ fn find_eocd(data: &[u8]) -> Option<(usize, usize)> {
     loop {
         if data[i] == 0x50 && data[i + 1] == 0x4b && data[i + 2] == 0x05 && data[i + 3] == 0x06 {
             let count = u16::from_le_bytes([data[i + 10], data[i + 11]]) as usize;
-            let cd_offset = u32::from_le_bytes([
-                data[i + 16],
-                data[i + 17],
-                data[i + 18],
-                data[i + 19],
-            ]) as usize;
+            let cd_offset =
+                u32::from_le_bytes([data[i + 16], data[i + 17], data[i + 18], data[i + 19]])
+                    as usize;
             return Some((cd_offset, count));
         }
         if i <= start {
@@ -100,7 +97,10 @@ fn parse_central_directory(data: &[u8]) -> Option<Vec<ZipEntry>> {
         if pos + 46 > data.len() {
             break;
         }
-        if !(data[pos] == 0x50 && data[pos + 1] == 0x4b && data[pos + 2] == 0x01 && data[pos + 3] == 0x02)
+        if !(data[pos] == 0x50
+            && data[pos + 1] == 0x4b
+            && data[pos + 2] == 0x01
+            && data[pos + 3] == 0x02)
         {
             break;
         }
@@ -200,7 +200,12 @@ fn read_fabric(entries: &[ZipEntry], data: &[u8], name: &str) -> Option<JarMeta>
     let raw = read_entry(entries, data, name)?;
     let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
     let mut meta = JarMeta {
-        kind: if name.starts_with("quilt") { "quilt" } else { "fabric" }.to_owned(),
+        kind: if name.starts_with("quilt") {
+            "quilt"
+        } else {
+            "fabric"
+        }
+        .to_owned(),
         ..Default::default()
     };
     meta.mod_id = jstr(&v, "id");
@@ -231,7 +236,12 @@ fn read_toml(entries: &[ZipEntry], data: &[u8], name: &str) -> Option<JarMeta> {
     let raw = read_entry(entries, data, name)?;
     let text = String::from_utf8_lossy(&raw);
     let mut meta = JarMeta {
-        kind: if name.contains("neoforge") { "neoforge" } else { "forge" }.to_owned(),
+        kind: if name.contains("neoforge") {
+            "neoforge"
+        } else {
+            "forge"
+        }
+        .to_owned(),
         ..Default::default()
     };
 

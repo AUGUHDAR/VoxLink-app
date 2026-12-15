@@ -85,7 +85,8 @@ impl ModSyncEntry {
     }
 
     /// ModSyncEntry.java:109-146 — MR project metadata plus optional version.
-    pub fn from_meta_and_version(meta: Option<&Value>, version: Option<&Value>) -> Self {        let mut entry = Self::new();
+    pub fn from_meta_and_version(meta: Option<&Value>, version: Option<&Value>) -> Self {
+        let mut entry = Self::new();
         let Some(meta) = meta else {
             return entry;
         };

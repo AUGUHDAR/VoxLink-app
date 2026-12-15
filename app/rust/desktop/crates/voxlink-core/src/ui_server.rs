@@ -690,7 +690,10 @@ fn remember_update_choice(body: &str) -> Envelope {
         )
     } else {
         (
-            parsed.get("choice").and_then(Value::as_str).unwrap_or_default(),
+            parsed
+                .get("choice")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
             parsed
                 .get("version")
                 .and_then(Value::as_str)
@@ -698,10 +701,7 @@ fn remember_update_choice(body: &str) -> Envelope {
         )
     };
     if choice != "later" || version.is_empty() {
-        return Envelope::error(
-            crate::ErrorCode::InvalidParams,
-            "更新提醒参数无效",
-        );
+        return Envelope::error(crate::ErrorCode::InvalidParams, "更新提醒参数无效");
     }
     let mut patch = serde_json::Map::new();
     patch.insert(

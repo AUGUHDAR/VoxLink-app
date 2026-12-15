@@ -1754,10 +1754,7 @@ impl Engine {
                 _ => 4_000,
             };
             let sleep_ms = self.inner.knobs.punch_cycle_interval.as_millis() as u64;
-            tokio::time::sleep(std::time::Duration::from_millis(
-                sleep_ms.max(backoff),
-            ))
-            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(sleep_ms.max(backoff))).await;
         }
     }
 
@@ -2813,7 +2810,9 @@ impl Engine {
                     profile.hard_sym_socket_count
                 } else if host_sym {
                     // 单侧对称（双硬档或多端口档）：用多端口档
-                    profile.host_multi_socket_count.max(profile.host_multi_min_socket_count)
+                    profile
+                        .host_multi_socket_count
+                        .max(profile.host_multi_min_socket_count)
                 } else {
                     profile.host_multi_base_socket_count
                 };
@@ -3777,10 +3776,7 @@ impl Engine {
             // 打洞器本来就没了（例如已升级直连），无需保留
             return;
         }
-        self.net_log(
-            "info",
-            "relay bridged, keep punching in golden window",
-        );
+        self.net_log("info", "relay bridged, keep punching in golden window");
         let engine = self.clone();
         spawn_bg(async move {
             // 每 30s 复查一次：还在黄金窗口就继续，超过 6 分钟才真正停。
@@ -4508,14 +4504,11 @@ impl Engine {
         let engine = self.clone();
         spawn_bg(async move {
             // 300ms 窗口（Java 同值）：发一拍、收到即"能回环"
-            let reachable = tokio::time::timeout(
-                std::time::Duration::from_millis(300),
-                async {
-                    let _ = sock.send_to(b"voxlink-loopback", target).await;
-                    let mut buf = [0u8; 64];
-                    sock.recv_from(&mut buf).await.is_ok()
-                },
-            )
+            let reachable = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+                let _ = sock.send_to(b"voxlink-loopback", target).await;
+                let mut buf = [0u8; 64];
+                sock.recv_from(&mut buf).await.is_ok()
+            })
             .await
             .unwrap_or(false);
             if !reachable {
@@ -5481,17 +5474,16 @@ impl Engine {
             let is_host_flag = is_host;
             spawn_bg(async move {
                 // 先通知房主本端已离开，再调 leave（顺序同 Java handleRoomLost）
-                let _ = engine
-                    .send_signal("disconnect", json!({}), "host")
-                    .await;
+                let _ = engine.send_signal("disconnect", json!({}), "host").await;
                 if let Some(api) = engine.io().api() {
                     let body = json!({
                         "code": code_cl,
                         "token": token_cl,
                         "isHost": is_host_flag,
                     });
-                    let _: Result<Value, _> =
-                        api.post(&engine.io().base_url(), "/room/leave", &body).await;
+                    let _: Result<Value, _> = api
+                        .post(&engine.io().base_url(), "/room/leave", &body)
+                        .await;
                 }
             });
         }
@@ -5518,10 +5510,7 @@ impl Engine {
             return;
         };
         let room = self.st().code.clone();
-        let ok = crate::modsync::serve_fetch_request(
-            &base_url, &room, &mods_dir, &sha1,
-        )
-        .await;
+        let ok = crate::modsync::serve_fetch_request(&base_url, &room, &mods_dir, &sha1).await;
         self.net_log(
             "info",
             &format!(

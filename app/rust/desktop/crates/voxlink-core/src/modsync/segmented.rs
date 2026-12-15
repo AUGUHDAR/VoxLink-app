@@ -251,8 +251,7 @@ pub(crate) fn local_has_sha1(req: &SegmentRequest, sha1: &str) -> bool {
 }
 
 fn verify_and_commit(part: &Path, req: &SegmentRequest) -> Result<i64, DownloadError> {
-    let (sha512, sha1) =
-        hash_file(part).map_err(|error| DownloadError::Io(error.to_string()))?;
+    let (sha512, sha1) = hash_file(part).map_err(|error| DownloadError::Io(error.to_string()))?;
     if !hash_matches(req, &sha512, &sha1) {
         let _ = fs::remove_file(part);
         let kind = if req.expected_sha512.trim().is_empty() {
@@ -432,9 +431,7 @@ async fn fetch_range(
                 last_data = Instant::now();
                 if written > expected_len {
                     let _ = file.flush();
-                    return Err(DownloadError::Network(format!(
-                        "segment overflow {index}"
-                    )));
+                    return Err(DownloadError::Network(format!("segment overflow {index}")));
                 }
                 *received += n;
                 let total = done.fetch_add(n, Ordering::AcqRel) + n;
@@ -558,10 +555,7 @@ async fn fetch_segment(
             Err(error) => {
                 let switching = allow_slow_switch
                     && alternatives
-                    && slow.can_switch(
-                        switch_state.load(Ordering::Acquire),
-                        alternatives,
-                    );
+                    && slow.can_switch(switch_state.load(Ordering::Acquire), alternatives);
                 pool.fail(&source);
                 last_error = Some(error);
                 if switching {
@@ -616,8 +610,10 @@ async fn segmented(
     let switch_state = Arc::new(AtomicUsize::new(0));
     let slow = SlowPolicy::default();
 
-    let state: Vec<Arc<std::sync::Mutex<i64>>> =
-        received.iter().map(|value| Arc::new(std::sync::Mutex::new(*value))).collect();
+    let state: Vec<Arc<std::sync::Mutex<i64>>> = received
+        .iter()
+        .map(|value| Arc::new(std::sync::Mutex::new(*value)))
+        .collect();
 
     on_bytes(done0);
     let workers = SEG_MAX_CONCURRENCY.min(count).max(1);
@@ -731,7 +727,9 @@ async fn plain(
         .acquire()
         .await
         .map_err(|_| DownloadError::Network("connection budget closed".to_owned()))?;
-    let part = req.target_dir.join(format!("{}.{}.part", req.file_name, nonce()));
+    let part = req
+        .target_dir
+        .join(format!("{}.{}.part", req.file_name, nonce()));
     let started = Instant::now();
     // 同上：整文件下载同样需要响应头超时保护。
     let mut response = tokio::time::timeout(

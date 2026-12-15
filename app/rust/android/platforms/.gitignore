@@ -6,3 +6,4 @@ keystore/
 keystore.properties
 .gradle/
 app/src/main/jniLibs/
+.stage/

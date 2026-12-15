@@ -1570,7 +1570,8 @@ mod tests {
         assert_eq!(*host.fired.lock().unwrap(), vec!["turn"]);
         let logs: Vec<String> = host.logs.lock().unwrap().clone();
         assert!(
-            logs.iter().any(|line| line.contains("v2 trigger: reason=DEAD_NAT_COMBO")),
+            logs.iter()
+                .any(|line| line.contains("v2 trigger: reason=DEAD_NAT_COMBO")),
             "v2 命中要留痕"
         );
         assert!(

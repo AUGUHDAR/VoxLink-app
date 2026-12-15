@@ -110,7 +110,10 @@ pub struct DownloadContext {
 
 impl DownloadContext {
     pub fn extra_sources_for(&self, file_name: &str) -> Vec<String> {
-        self.turn_sources.get(file_name).cloned().unwrap_or_default()
+        self.turn_sources
+            .get(file_name)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -261,7 +264,15 @@ pub(crate) async fn run_download_loop(
                 let bytes = bytes_done.load(Ordering::Acquire);
                 let current = current_title.lock().map(|v| v.clone()).unwrap_or_default();
                 let eta = eta_sec(start_ms, bytes, total_bytes);
-                emitter.progress(&entries, done.min(total_files), done, bytes, total_bytes, &current, eta);
+                emitter.progress(
+                    &entries,
+                    done.min(total_files),
+                    done,
+                    bytes,
+                    total_bytes,
+                    &current,
+                    eta,
+                );
             }
         })
     };

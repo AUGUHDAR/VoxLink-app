@@ -602,22 +602,24 @@ impl ModSyncGuestService {
         }));
 
         tokio::spawn(async move {
-            let fetched = match crate::modsync::resolver::resolve_with_known(&entries, &known, env).await
-            {
-                Ok(outcome) => {
-                    let mut all = outcome.resolved;
-                    all.extend(outcome.dependencies);
-                    all
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "模组解析失败");
-                    Vec::new()
-                }
-            };
+            let fetched =
+                match crate::modsync::resolver::resolve_with_known(&entries, &known, env).await {
+                    Ok(outcome) => {
+                        let mut all = outcome.resolved;
+                        all.extend(outcome.dependencies);
+                        all
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "模组解析失败");
+                        Vec::new()
+                    }
+                };
 
             // 按 fileName 建索引回原条目：解析结果里 entry 可能就是原条目本身
-            let mut by_key: std::collections::HashMap<String, crate::modsync::resolver::ResolvedMod> =
-                std::collections::HashMap::new();
+            let mut by_key: std::collections::HashMap<
+                String,
+                crate::modsync::resolver::ResolvedMod,
+            > = std::collections::HashMap::new();
             for hit in fetched {
                 let key = resolve_key(&hit.entry);
                 if !key.is_empty() {

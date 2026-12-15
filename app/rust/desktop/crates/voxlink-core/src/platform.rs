@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 use tokio::process::Command;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -120,7 +120,9 @@ fn process_error(tool: &str, stage: &str, message: impl std::fmt::Display) -> Co
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+// macos 模块在 test 下也会编译（Windows 本地跑测试时同样如此），
+// 所以这个共用助手必须跟着 test 一起放行，否则 Linux 上编译不过。
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 async fn command_output(program: &str, args: &[&str]) -> Result<Vec<u8>, CoreError> {
     use std::process::Stdio;
 

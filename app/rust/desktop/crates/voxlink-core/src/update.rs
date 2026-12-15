@@ -873,6 +873,9 @@ pub fn launch_update_script(script: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn setsid() -> i32;
+        }
         std::process::Command::new("/bin/sh")
             .arg(&script)
             .current_dir(parent)
@@ -880,12 +883,8 @@ pub fn launch_update_script(script: &Path) -> Result<(), String> {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .pre_exec(|| {
-                unsafe {
-                    extern "C" {
-                        fn setsid() -> i32;
-                    }
-                    setsid();
-                }
+                // setsid 让更新脚本脱离当前会话，父进程退出后继续跑
+                unsafe { setsid() };
                 Ok(())
             })
             .spawn()

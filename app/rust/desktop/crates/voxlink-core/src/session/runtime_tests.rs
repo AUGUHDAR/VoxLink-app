@@ -2,16 +2,16 @@
 
 use crate::api::ApiClient;
 use crate::events::EventBus;
+use crate::session::runtime::AtomicLoad;
 use crate::session::transport::{
     CancelSignal, HttpSignalingTransport, PollResult, SignalingTransport, TransportError,
     TransportFuture, TransportOptions,
 };
 use crate::session::{RuntimeConfig, SessionRuntime};
-use crate::session::runtime::AtomicLoad;
-use std::sync::atomic::AtomicU32;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::TcpListener as StdTcpListener;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

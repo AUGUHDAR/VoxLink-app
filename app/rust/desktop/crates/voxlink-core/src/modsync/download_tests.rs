@@ -306,7 +306,10 @@ async fn download_loop_runs_files_concurrently() {
     assert_eq!(final_payload["outcome"], "done");
     assert_eq!(final_payload["downloaded"], 8);
     for (i, body) in bodies.iter().enumerate() {
-        assert_eq!(&std::fs::read(temp.path().join(format!("m{i}.jar"))).unwrap(), body);
+        assert_eq!(
+            &std::fs::read(temp.path().join(format!("m{i}.jar"))).unwrap(),
+            body
+        );
     }
     // 串行需要 8 次独立请求往返，并发时仍应为全部 8 个文件
     assert!(started.elapsed() < std::time::Duration::from_secs(20));

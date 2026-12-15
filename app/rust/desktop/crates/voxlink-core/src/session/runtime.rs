@@ -101,8 +101,10 @@ pub struct AtomicLoad(pub AtomicU32);
 impl AtomicLoad {
     pub fn set(&self, value: f32) {
         let clamped = value.clamp(0.0, 1.0);
-        self.0
-            .store((f64::from(clamped) * 10_000.0).round() as u32, Ordering::SeqCst);
+        self.0.store(
+            (f64::from(clamped) * 10_000.0).round() as u32,
+            Ordering::SeqCst,
+        );
     }
 
     /// 取值时保留两位小数，避免 f32 往返误差（0.1 不该变成 0.10000000149）。

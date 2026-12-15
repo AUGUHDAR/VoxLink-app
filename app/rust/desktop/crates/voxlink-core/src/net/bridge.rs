@@ -1262,7 +1262,10 @@ impl RelaySession {
                         to.stream.end_session();
                         self.log(
                             "info",
-                            &format!("[Relay] {} session boundary forwarded (leg alive, waiting next)", dir),
+                            &format!(
+                                "[Relay] {} session boundary forwarded (leg alive, waiting next)",
+                                dir
+                            ),
                         );
                         continue;
                     }
@@ -1660,7 +1663,9 @@ mod tests {
         assert!(!down.load(SeqCst), "单条 MC 连接结束不得触发桥断开回调");
 
         // 第二条连接必须能复用同一个端口与同一条载具
-        let mut tcp2 = TcpStream::connect(address).await.expect("常驻端口必须可再连");
+        let mut tcp2 = TcpStream::connect(address)
+            .await
+            .expect("常驻端口必须可再连");
         tcp2.write_all(b"again").await.unwrap();
         let mut got2 = Vec::new();
         let deadline2 = Instant::now() + Duration::from_secs(3);

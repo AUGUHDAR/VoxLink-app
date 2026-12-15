@@ -1258,7 +1258,11 @@ fn host_dispatcher_gate_follows_engine_peer_table() {
     assert_eq!(punch_infos.load(SeqCst), 1);
     let peer = engine.peer_of_for_test("peer-a").expect("peer 应在册");
     assert_eq!(
-        peer.lock().unwrap().mapped.as_ref().map(|mapped| mapped.port),
+        peer.lock()
+            .unwrap()
+            .mapped
+            .as_ref()
+            .map(|mapped| mapped.port),
         Some(40000),
         "引擎必须真的收到房客映射"
     );
