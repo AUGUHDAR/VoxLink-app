@@ -998,14 +998,11 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(denied["ok"], false, "不存在的目录应被拒：{denied}");
-        assert!(!path_under_roots(
-            &root.join("mods-evil"),
-            std::slice::from_ref(&root)
-        ));
-        assert!(path_under_roots(
-            &root.join("mods"),
-            std::slice::from_ref(&root)
-        ));
+        // 前缀陷阱：字符串 startsWith 会让 mods-evil 误匹配 mods，
+        // 按路径组件比较则必须不匹配（根这里是 mods 目录，不是 home）。
+        let mods_root = std::slice::from_ref(&directory);
+        assert!(!path_under_roots(&root.join("mods-evil"), mods_root));
+        assert!(path_under_roots(&directory, mods_root));
     }
 
     #[tokio::test]

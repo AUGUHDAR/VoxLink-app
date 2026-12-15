@@ -2491,7 +2491,13 @@ mod tests {
             "超出 8 轮预算后仍在重传"
         );
         let got = collect_seqs(&sb, Duration::from_millis(1000)).await;
-        assert_eq!(got.len(), 1, "预算内应只发一轮救援包: {:?}", got);
+        // 断言按「不同 seq 数」而不是「包数」：send_data_packet 对小包
+        // （<512B，first=true）会在 50ms 后补发一个同 seq 的重复包（RUDP_SMALL_DUP_DELAY）。
+        // Linux 的调度更快，重复包会在 1000ms 窗口内到达，校验包数会误报。
+        let mut distinct = got.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct, vec![7], "预算内应只发一轮救援包: {:?}", got);
         c.close().unwrap();
     }
 

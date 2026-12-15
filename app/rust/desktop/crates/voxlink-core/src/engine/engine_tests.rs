@@ -990,28 +990,17 @@ impl Engine {
 ///
 /// 生产语义是「同端口、不同 IP」两端同时打洞（ModSync/TCP 直连路径）。
 /// 同机复现需要第二个环回地址：Windows 的 lo 是 /8（127.0.0.2 可用）；
-/// Linux 的 loopback 连接要求源 IP 等于目的 IP，且 SO_REUSEADDR 不允许
-/// bind 一个已在 LISTEN 的端口 → 同端口拓扑在 Linux 上根本构造不出来。
-/// 这里用真实往返探测，不靠猜平台行为：能通就用，不能就跳过这两个用例。
+/// Linux 的 loopback 路由/绑定规则不允许同机做「同端口不同 IP」的 connect
+/// （实测 connect 阶段的源端口冲突被内核拒绝），该拓扑在 Linux CI 上构造不出来。
 /// 生产环境是不同机器，不受单机环回限制。
+#[cfg(windows)]
 fn simopen_topology_available() -> bool {
-    use std::net::{SocketAddr, TcpListener, TcpStream};
-    let Ok(remote) = TcpListener::bind(("127.0.0.2", 0)) else {
-        return false;
-    };
-    let port = remote.local_addr().map(|addr| addr.port()).unwrap_or(0);
-    let target = SocketAddr::from(([127, 0, 0, 2], port));
-    let accept = std::thread::spawn(move || remote.accept().ok());
-    // 本端 bind 同端口（同 IP 不同 IP 的差别只在这里），再 connect 到远端。
-    let Ok(local) = TcpListener::bind(("127.0.0.1", port)) else {
-        return false;
-    };
-    drop(local);
-    let connected = TcpStream::connect_timeout(&target, Duration::from_secs(2)).is_ok();
-    if connected {
-        let _ = accept.join();
-    }
-    connected
+    std::net::TcpListener::bind(("127.0.0.2", 0)).is_ok()
+}
+
+#[cfg(not(windows))]
+fn simopen_topology_available() -> bool {
+    false
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
