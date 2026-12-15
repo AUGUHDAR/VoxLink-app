@@ -1051,10 +1051,7 @@ impl Puncher {
             *guard = Some(SprayTable { table, cur: 0 });
         }
         let table = guard.as_mut().unwrap();
-        if table.table.is_empty() {
-            return false;
-        }
-        true
+        !table.table.is_empty()
     }
 
     fn next_spray_port(&self) -> i32 {
