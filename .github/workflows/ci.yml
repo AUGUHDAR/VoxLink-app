@@ -70,7 +70,7 @@ jobs:
             for f in /tmp/*.log; do
               [ -f "$f" ] || continue
               # `|| true`：grep 无匹配时退出码为 1，GitHub 的 `bash -e` 会让整步静默结束
-              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED" "$f" | head -50) || true
+              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED|^Diff in " "$f" | head -50) || true
               [ -n "$hits" ] || continue
               echo "### $(basename "$f")"
               echo '```'
@@ -148,7 +148,7 @@ jobs:
             for f in /tmp/*.log; do
               [ -f "$f" ] || continue
               # `|| true`：grep 无匹配时退出码为 1，GitHub 的 `bash -e` 会让整步静默结束
-              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED" "$f" | head -50) || true
+              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED|^Diff in " "$f" | head -50) || true
               [ -n "$hits" ] || continue
               echo "### $(basename "$f")"
               echo '```'
@@ -224,7 +224,7 @@ jobs:
             for f in /tmp/*.log; do
               [ -f "$f" ] || continue
               # `|| true`：grep 无匹配时退出码为 1，GitHub 的 `bash -e` 会让整步静默结束
-              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED" "$f" | head -50) || true
+              hits=$(grep -E "^(error(\[[A-Za-z0-9]+\])?:|warning: (unused|dead_code|unreachable))|--- FAIL|FAILED|panicked at|^test result: FAILED|^Diff in " "$f" | head -50) || true
               [ -n "$hits" ] || continue
               echo "### $(basename "$f")"
               echo '```'
