@@ -24,7 +24,7 @@ export ANDROID_HOME="$SDK"
 export ANDROID_SDK_ROOT="$SDK"
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-D:/Cache/gradle}"
 DIST="$ROOT/dist"
-ANDROID_ROOT="$ROOT/platforms/android"
+ANDROID_ROOT="$ROOT/app/rust/android/platforms"
 JNILIB="$ANDROID_ROOT/app/src/main/jniLibs"
 
 echo "== VoxLink App v$APP_VERSION 安卓构建 =="
@@ -66,7 +66,7 @@ if [ ! -f "$ANDROID_ROOT/keystore.properties" ]; then
   printf 'storeFile=../keystore/voxlink-release.jks\nstorePassword=%s\nkeyAlias=voxlink\nkeyPassword=%s\n' \
     "$KS_PASS" "$KS_PASS" > "$ANDROID_ROOT/keystore.properties"
   # storeFile 必须是 ASCII 相对路径：Properties.load 按 ISO-8859-1 读，CJK 绝对路径会变乱码
-  echo "== 已生成 release keystore：platforms/android/keystore/voxlink-release.jks（务必备份）=="
+  echo "== 已生成 release keystore：app/rust/android/platforms/keystore/voxlink-release.jks（务必备份）=="
 fi
 
 # ---- 3.5) ASCII 暂存目录构建（aapt2/lint 对中文路径硬伤：仓库在“桌面”下） ----

@@ -201,15 +201,16 @@ jobs:
           fi
 
       - name: 前端产物自检
-        # frontend/dist 是手写原生页面（入库），Tauri 的 frontendDist 直接指向它。
+        # app/rust/desktop/frontend 是手写原生页面（入库），Tauri 的 frontendDist 指向它。
         # index.html 引用的脚本必须真的在仓库里：漏提交会让 UI 产物在运行期白屏，
         # 而不是在构建期报错——这里提前把它变成构建期失败。
         run: |
           set -euo pipefail
-          test -f frontend/dist/index.html || { echo "::error::缺少 frontend/dist/index.html"; exit 1; }
+          FE="app/rust/desktop/frontend"
+          test -f "$FE/index.html" || { echo "::error::缺少 $FE/index.html"; exit 1; }
           MISSING=""
-          for src in $(grep -oE 'src="[^"]+\.js"' frontend/dist/index.html | sed -E 's/^src="//; s/"$//'); do
-            rel="frontend/dist/${src#./}"
+          for src in $(grep -oE 'src="[^"]+\.js"' "$FE/index.html" | sed -E 's/^src="//; s/"$//'); do
+            rel="$FE/${src#./}"
             if [ ! -f "$rel" ]; then MISSING="$MISSING $rel"; fi
           done
           if [ -n "$MISSING" ]; then
