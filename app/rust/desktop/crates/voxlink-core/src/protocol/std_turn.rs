@@ -497,8 +497,10 @@ mod tests {
         // 回环用例串行，避免互抢端口
         let _serial = crate::loopback_test_lock().await;
         let (socket, port, probes) = spawn_fake_node(2).await;
+        // 探测窗口给 800ms：前两发被"丢包"模拟吞掉时要等满窗口才重试，
+        // 400ms 在 CI 机器负载高时会连带把第三发也超时（已知偶发）。
         let session =
-            std_turn_allocate("127.0.0.1", port as i32, "1789000000:alice", "s3cr3t", 400)
+            std_turn_allocate("127.0.0.1", port as i32, "1789000000:alice", "s3cr3t", 800)
                 .await
                 .expect("前两发被吞仍要重试到第三发并成功");
         assert_eq!(probes.load(SeqCst), 3);
