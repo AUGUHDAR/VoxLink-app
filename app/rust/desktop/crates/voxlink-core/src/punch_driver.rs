@@ -2012,12 +2012,29 @@ mod tests {
         let p = Puncher::new_puncher(Some(sock), Some(&PUNCH_DEFAULT), None, None);
         p.set_target(peer_addr);
         p.send_control_single();
+        let expect = p.build_control(PUNCH_TYPE_PUNCH);
+        let nonce = p.nonce();
+        // Linux 的 UDP 端口可被立即复用：本 socket 可能先收到上一个用例迟到的包。
+        // 按 nonce 挑出属于本次的包（nonce 是每 puncher 随机的两字节）。
         let mut buf = [0u8; 64];
-        let (n, from) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
-            .await
-            .expect("packet must arrive")
-            .unwrap();
-        assert_eq!(&buf[..n], p.build_control(PUNCH_TYPE_PUNCH).as_slice());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut got: Option<(usize, SocketAddr)> = None;
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Ok((n, from))) =
+                tokio::time::timeout(Duration::from_millis(500), peer.recv_from(&mut buf)).await
+            else {
+                continue;
+            };
+            if n >= PUNCH_CONTROL_PLAIN_LEN && buf[2] == PUNCH_TYPE_PUNCH {
+                let got_nonce = u16::from_be_bytes([buf[3], buf[4]]);
+                if got_nonce == nonce {
+                    got = Some((n, from));
+                    break;
+                }
+            }
+        }
+        let (n, from) = got.expect("本 puncher 的 punch 控制包必须到达");
+        assert_eq!(&buf[..n], expect.as_slice());
         assert_eq!(n, PUNCH_CONTROL_PLAIN_LEN);
         assert_eq!(
             i32::from(from.port()),
