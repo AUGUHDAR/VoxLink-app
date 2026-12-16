@@ -887,7 +887,7 @@ pub fn launch_update_script(script: &Path) -> Result<(), String> {
         // 让更新脚本脱离当前会话，父进程退出后继续跑。
         unsafe {
             command.pre_exec(|| {
-                unsafe { setsid() };
+                setsid();
                 Ok(())
             });
         }
