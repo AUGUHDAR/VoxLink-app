@@ -245,6 +245,7 @@ jobs:
           if [ "${{ matrix.platform }}" = "windows" ]; then EXT=".exe"; fi
           SRC="target/release/voxlink-desktop${EXT}"
           OUT="dist/VoxLink-UI-${{ matrix.platform }}-${{ matrix.arch }}-v${VER}${EXT}"
+          mkdir -p dist
           test -f "$SRC" || { echo "::error::未找到 Tauri 产物 $SRC"; ls -la target/release | head -40; exit 1; }
           cp "$SRC" "$OUT"
           ls -la "$OUT"
