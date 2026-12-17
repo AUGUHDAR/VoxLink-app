@@ -102,7 +102,7 @@
 
 ### ui serve
 
-`ui serve`：`--port`（0=随机）、`--portfile <路径>`（绑定后写入 `{"port":<u16>,"token":"<32位十六进制>"}`）、`--token`（固定令牌，不给就随机 32 位十六进制）。只监听 `127.0.0.1`，就绪地址打到 stderr，收到 Ctrl+C 后退出并返回 `{"stopped":true}`。HTTP/WS API 见 [安卓接入](android.md)。
+`ui serve`：`--port`（0=随机）、`--portfile <路径>`（绑定后写入 `{"port":<u16>,"token":"<32位十六进制>"}`）、`--token`（固定令牌，不给就随机 32 位十六进制）。只监听 `127.0.0.1`，就绪地址打到 stderr，收到 Ctrl+C 后退出并返回 `{"stopped":true}`。HTTP/WS API 见 [安卓接入](安卓接入.md)。
 
 ## clientTag 规则
 
