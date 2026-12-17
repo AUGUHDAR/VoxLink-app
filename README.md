@@ -52,7 +52,7 @@ Include both sides' network environment (home broadband, campus WiFi, phone hots
 
 ## For launcher developers
 
-See [docs/en/README.md](docs/en/README.md) for CLI, events and Android integration.
+See [docs/en/cli.md](docs/en/cli.md) for CLI integration.
 
 ---
 
@@ -110,4 +110,4 @@ VoxLink 的独立客户端，不装模组也能联机。Minecraft 什么版本�
 
 ## 给启动器开发者
 
-CLI、事件和安卓接入文档看 [docs/zh-CN/README.md](docs/zh-CN/README.md)。
+CLI 接入文档看 [docs/zh-CN/CLI参考.md](docs/zh-CN/CLI参考.md)。

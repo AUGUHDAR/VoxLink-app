@@ -88,7 +88,7 @@ Use `describe --json` for exact parameter metadata. Flag names and flow field na
 - `settings save`: flags `--theme` (`light`\|`dark`), `--client-tag`, `--relay-enabled` (`true`\|`false`), plus `--json` for other patch fields. `serverUrl` cannot be changed; `language` accepts `auto` or a code from `settings get`'s `languages`. Returns the saved view.
 - `relay status`, `relay list`: relay availability and node list.
 - `net stun`: public IP/NAT view from the server.
-- `net ports`: local listening game ports. On Android this returns `DETECT_FAILED` because `/proc/net` is restricted; ask the user for the port instead.
+- `net ports`: local listening game ports (may return `DETECT_FAILED` when the OS restricts port discovery; let the user enter the port).
 
 ### Tickets
 
@@ -100,9 +100,34 @@ Use `describe --json` for exact parameter metadata. Flag names and flow field na
 
 `modsync settings save` is listed for compatibility but unreachable by design: two-word lookup matches `modsync settings` and rejects `save` as an extra positional argument (exit 2). It is marked in `describe --json` under `knownDefects`; do not integrate against it.
 
-### UI server
+## Events (`--events ndjson`)
 
-`ui serve`: `--port` (0 = random), `--portfile <path>` writes `{"port":<u16>,"token":"<32 hex>"}` after binding, `--token` sets a fixed token (otherwise random 32 hex). Binds `127.0.0.1` only, prints the ready URL to stderr, and runs until Ctrl+C. Returns `{"stopped":true}` on shutdown. See [Android integration](android.md) for the HTTP/WS API.
+Each event is one JSON line on stdout: `event`, `ts` (Unix ms), and the payload fields at top level. Event lines and the result envelope can interleave; branch on whether the line has `ok` or `event`.
+
+```json
+{"event":"conn:state","address":"127.0.0.1:51234","detail":"","phase":"direct","status":"success","ts":1730000000000}
+```
+
+| Event | Fields | Meaning |
+|---|---|---|
+| `session:state` | `state`, `room` | `state` is `idle`, `hosting` or `in_room`; `idle` has no `room`. Sent on create/join/leave. |
+| `conn:state` | `phase`, `status`, `address`, `detail`, `nat`?, `progress`? | Connection progress. `phase`: `p2p`, `direct`, `prelay`, `turn`, `fed`. `status`: `trying`, `success`, `failed`, `idle`. When `status` is `success`, show `address` to the user as the in-game server address. |
+| `net:log` | `level`, `msg` | Diagnostics (STUN/NAT, retries, disconnects). Do not use it as state. |
+| `signal` | `type`, `from`, `data`, `timestamp` | Raw signaling. Ignore for UI state. |
+| `modsync:progress` | `overallPct`, `done`, `total`, `current` | ModSync download progress. |
+| `modsync:download` | `outcome`, `downloaded` | Download finished; success is `outcome == "done"`. |
+| `modsync:resolve` | `resolving` | Resolution started/finished. |
+| `modsync:resolved` | `key`, `title`, `bucket` | A mod was classified into a bucket. |
+| `log:uploaded` | `scope`, `ok`, `size` | Log upload finished. |
+| `update:progress` | `progress` | Update download progress. |
+| `update:failed` | `error` | Update download failed. |
+| `update:ready` | `version` | Update downloaded and ready to install. |
+
+Events are live broadcasts (buffer 1024, no replay or sequence numbers). On startup or reconnect, get the current state first with `room status` and the first `conn:state`, rather than assuming events from the past will arrive. `describe --json`'s `events` array lists only four legacy events; the CLI still forwards all events above. Ignore unknown event names and fields.
+
+## Common error codes
+
+`ok:false` envelopes carry `code` (for logic) and `message` (for users). Common `code`s: `INVALID_PARAMS`, `USAGE`, `PORT_NOT_LISTENING`, `SESSION_ACTIVE`, `ROOM_NOT_FOUND`, `NO_SESSION`, `NETWORK`, `BIND_FAILED`, `MODSYNC_DOWNLOAD_NOT_DONE`, `DOWNLOAD_TIMEOUT`. Server codes pass through verbatim. Logs are in `<VOXLINK_HOME>/logs/`.
 
 ## Client tag
 
@@ -110,4 +135,4 @@ Use `describe --json` for exact parameter metadata. Flag names and flow field na
 
 ## Known compatibility notes
 
-`describe --json` exposes a `knownDefects` array. Current entries: `modsync settings save` is unreachable and has a `--json` flag collision, `ui serve` is missing from `--help` but present in `describe`, and `describe`/`--version` ignore extra arguments. Read these if you auto-generate UI from `describe`.
+`describe --json` exposes a `knownDefects` array. Current entries: `modsync settings save` is unreachable and has a `--json` flag collision, and `describe`/`--version` ignore extra arguments. Read these if you auto-generate UI from `describe`.

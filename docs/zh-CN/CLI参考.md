@@ -88,7 +88,7 @@
 - `settings save`：支持 `--theme`（`light`\|`dark`）、`--client-tag`、`--relay-enabled`（`true`\|`false`），其他补丁字段用 `--json`。`serverUrl` 不可改；`language` 接受 `auto` 或 `settings get` 里的语言代码。返回保存后的视图。
 - `relay status`、`relay list`：中继可用性和节点列表。
 - `net stun`：服务端看到的公网地址/NAT 信息。
-- `net ports`：本机监听中的游戏端口。安卓上因 `/proc/net` 限制会返回 `DETECT_FAILED`，这时让用户手填端口。
+- `net ports`：本机监听中的游戏端口（系统限制端口探测时可能返回 `DETECT_FAILED`，这时让用户手填）。
 
 ### ticket
 
@@ -100,9 +100,34 @@
 
 `modsync settings save` 是为了兼容旧命令表保留的，实际上不可达：两词命令匹配会先命中 `modsync settings`，然后 `save` 被当作多余位置参数返回退出码 2。`describe --json` 的 `knownDefects` 里有标注，不要接它。
 
-### ui serve
+## 事件（`--events ndjson`）
 
-`ui serve`：`--port`（0=随机）、`--portfile <路径>`（绑定后写入 `{"port":<u16>,"token":"<32位十六进制>"}`）、`--token`（固定令牌，不给就随机 32 位十六进制）。只监听 `127.0.0.1`，就绪地址打到 stderr，收到 Ctrl+C 后退出并返回 `{"stopped":true}`。HTTP/WS API 见 [安卓接入](安卓接入.md)。
+每个事件是 stdout 的一行 JSON：带 `event`、`ts`（Unix 毫秒），字段直接摊在顶层。事件行和结果信封会交错出现，按行里有 `ok` 还是 `event` 判断。
+
+```json
+{"event":"conn:state","address":"127.0.0.1:51234","detail":"","phase":"direct","status":"success","ts":1730000000000}
+```
+
+| 事件 | 字段 | 含义 |
+|---|---|---|
+| `session:state` | `state`, `room` | `state` 为 `idle`、`hosting` 或 `in_room`；`idle` 没有 `room`。建房/加房/退房时发出。 |
+| `conn:state` | `phase`, `status`, `address`, `detail`, `nat`?, `progress`? | 连接进度。`phase`：`p2p`、`direct`、`prelay`、`turn`、`fed`；`status`：`trying`、`success`、`failed`、`idle`。`status` 为 `success` 时，把 `address` 作为游戏服务器地址给用户。 |
+| `net:log` | `level`, `msg` | 诊断日志（STUN/NAT、重试、断线）。不要拿它当状态机。 |
+| `signal` | `type`, `from`, `data`, `timestamp` | 原始信令，界面状态不用管它。 |
+| `modsync:progress` | `overallPct`, `done`, `total`, `current` | ModSync 下载进度。 |
+| `modsync:download` | `outcome`, `downloaded` | 下载结束，成功为 `outcome == "done"`。 |
+| `modsync:resolve` | `resolving` | 解析开始/结束。 |
+| `modsync:resolved` | `key`, `title`, `bucket` | 某个模组被归入某个分区。 |
+| `log:uploaded` | `scope`, `ok`, `size` | 日志上传结束。 |
+| `update:progress` | `progress` | 更新下载进度。 |
+| `update:failed` | `error` | 更新下载失败。 |
+| `update:ready` | `version` | 更新已下好，可以安装。 |
+
+事件是实时广播（容量 1024，不能回放，也没有序号）。新起进程或重连后先用 `room status` 和第一条 `conn:state` 拿当前状态，不要指望补发历史事件。`describe --json` 的 `events` 数组只列了 4 个旧事件，CLI 实际会转发上面全部事件。不认识的事件名和字段直接忽略。
+
+## 常见错误码
+
+`ok:false` 信封带 `code`（给程序判断）和 `message`（给用户看）。常见 `code`：`INVALID_PARAMS`、`USAGE`、`PORT_NOT_LISTENING`、`SESSION_ACTIVE`、`ROOM_NOT_FOUND`、`NO_SESSION`、`NETWORK`、`BIND_FAILED`、`MODSYNC_DOWNLOAD_NOT_DONE`、`DOWNLOAD_TIMEOUT`。服务端错误码会原样透传。日志在 `<VOXLINK_HOME>/logs/`。
 
 ## clientTag 规则
 
@@ -110,4 +135,4 @@
 
 ## 兼容性备注
 
-`describe --json` 里有 `knownDefects` 数组。目前包括：`modsync settings save` 不可达且和全局 `--json` 重名；`ui serve` 不在 `--help` 里但在 `describe` 里；`describe`/`--version` 忽略多余参数。做自动命令表 UI 时按它过滤。
+`describe --json` 里有 `knownDefects` 数组。目前包括：`modsync settings save` 不可达且和全局 `--json` 重名；`describe`/`--version` 忽略多余参数。做自动命令表 UI 时按它过滤。

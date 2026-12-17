@@ -1,6 +1,6 @@
 # VoxLink App Docs
 
-- [English documentation](en/README.md)
-- [中文文档](zh-CN/README.md)
+- [English — CLI integration](en/cli.md)
+- [中文 — CLI 接入](zh-CN/CLI参考.md)
 
 Project home: [README](../README.md)

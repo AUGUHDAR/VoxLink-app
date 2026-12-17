@@ -6,4 +6,3 @@
 - CLI：`cargo build -p voxlink-cli --release`（或对应的 `--target`）。
 - UI：`cd app/rust/desktop/src-tauri && cargo tauri build --no-bundle`，产物 `target/release/voxlink-desktop`。
 - 发布版 Linux UI 由 `.github/workflows/release.yml` 的 `ui-linux-amd64` job 构建。
-- 完整说明见 [`docs/zh-CN/README.md`](../../../../../docs/zh-CN/README.md)，构建/测试速查在 [`docs/zh-CN/工程约定.md`](../../../../../docs/zh-CN/工程约定.md)。
