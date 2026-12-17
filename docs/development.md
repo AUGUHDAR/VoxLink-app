@@ -134,6 +134,10 @@ SKIP_RUST_BUILD=1 bash scripts/build-android.sh
 
 `ServiceState::new()` 里挂了不少全局回调和钩子，改 `events.rs`、`service.rs` 或者日志模块前先看清楚谁在用它。
 
+### 一次连接大概怎么走
+
+房主执行 `room create`、房客执行 `room join` 后，会话层连上信令服务器（优先 WebSocket，断了退回 HTTP 轮询），交换房间信息、双方地址和打洞候选。房客侧的 `engine` 先做 STUN 探测拿到公网映射和 NAT 类型，再选打洞策略发探测包；直连打通后由 `net::bridge` 在本地开一个端口桥接游戏流量，`conn:state` 进入 `direct` 阶段。打洞失败或超时，会话进入中继流程：优先试标准 TURN（RFC 5766），不行就从大厅候选池里挑合适的在线玩家做玩家中继，对应 `prelay` / `turn` 阶段。连上中继以后后台还会继续打洞，成功就切回 `direct`，已经发出的数据不会丢。游戏数据在直连或中继上都走 `transport` 里的可靠 UDP 传输。信令服务器只参与连接前的地址交换，不经手游戏数据。
+
 ### 返回格式和事件
 
 所有接口统一返回：
