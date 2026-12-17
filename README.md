@@ -17,40 +17,9 @@ The standalone client for VoxLink — no mod needed. It's available for Windows,
 | QQ Group | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
 
-## Download (Gitee direct links)
+## Download
 
-**Desktop app**
-
-| Platform | Download |
-|---|---|
-| Windows (x64) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-UI-windows-amd64-v1.0.3.exe |
-| Linux (x64) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-UI-linux-amd64-v1.0.3 |
-| macOS (Apple Silicon) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-UI-darwin-arm64-v1.0.3 |
-
-**Android app**
-
-| Platform | Download |
-|---|---|
-| Android (arm64) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-App-android-v1.0.3.apk |
-
-**Command-line build** (for launchers / scripts / headless machines)
-
-| Platform | Download |
-|---|---|
-| Windows (x64) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-windows-amd64-v1.0.3.exe |
-| Linux (x64) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-linux-amd64-v1.0.3 |
-| Linux (arm64) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-linux-arm64-v1.0.3 |
-| macOS (Apple Silicon) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-darwin-arm64-v1.0.3 |
-| macOS (Intel) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-darwin-amd64-v1.0.3 |
-| Android (arm64) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-android-arm64-v1.0.3 |
-| Android (armv7a) | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-android-armv7a-v1.0.3 |
-
-Checksums:
-
-- Desktop / CLI: https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/SHA256SUMS-v1.0.3.txt
-- Android: https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/SHA256SUMS-android-v1.0.3.txt
-
-Linux and macOS builds need `chmod +x` after downloading. Older versions, zip copies of the CLI and file lists are on the [Gitee releases page](https://gitee.com/AUGUHDAR/VoxLink-app/releases) and [GitHub Releases](https://github.com/AUGUHDAR/VoxLink-app/releases).
+Grab the latest build from [GitHub Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) or [Gitee 发行版](https://gitee.com/AUGUHDAR/VoxLink-app/releases).
 
 ## How to play
 
@@ -117,40 +86,9 @@ VoxLink 的独立客户端，不用装模组也能和朋友联机。Windows、Li
 | QQ群 | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
 
-## 下载（Gitee 直链）
+## 下载
 
-**桌面版**
-
-| 平台 | 下载地址 |
-|---|---|
-| Windows（x64） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-UI-windows-amd64-v1.0.3.exe |
-| Linux（x64） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-UI-linux-amd64-v1.0.3 |
-| macOS（Apple Silicon） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-UI-darwin-arm64-v1.0.3 |
-
-**安卓版**
-
-| 平台 | 下载地址 |
-|---|---|
-| Android（arm64） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-App-android-v1.0.3.apk |
-
-**命令行版**（给启动器、脚本或无界面机器用）
-
-| 平台 | 下载地址 |
-|---|---|
-| Windows（x64） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-windows-amd64-v1.0.3.exe |
-| Linux（x64） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-linux-amd64-v1.0.3 |
-| Linux（arm64） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-linux-arm64-v1.0.3 |
-| macOS（Apple Silicon） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-darwin-arm64-v1.0.3 |
-| macOS（Intel） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-darwin-amd64-v1.0.3 |
-| Android（arm64） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-android-arm64-v1.0.3 |
-| Android（armv7a） | https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/VoxLink-CLI-android-armv7a-v1.0.3 |
-
-校验和：
-
-- 桌面版 / 命令行版：https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/SHA256SUMS-v1.0.3.txt
-- 安卓版：https://gitee.com/AUGUHDAR/VoxLink-app/releases/download/1.0.3/SHA256SUMS-android-v1.0.3.txt
-
-Linux 和 macOS 下载后记得先 `chmod +x`。旧版本、命令行版的 zip 压缩包和完整文件列表在 [Gitee 发行版](https://gitee.com/AUGUHDAR/VoxLink-app/releases) 和 [GitHub Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) 页面。
+直接去 [GitHub Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) 或 [Gitee 发行版](https://gitee.com/AUGUHDAR/VoxLink-app/releases) 下就行。
 
 ## 怎么玩
 
