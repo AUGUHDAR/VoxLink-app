@@ -2,7 +2,9 @@
 
 # VoxLink App
 
-The standalone desktop client of VoxLink. **No mod required** — it exists for the Minecraft versions the mod doesn't cover, and for any other game that speaks TCP/UDP over a local port. Play with mod users: rooms are interoperable in both directions.
+The standalone client of VoxLink — desktop, Android and CLI. **No mod required** — it exists for the Minecraft versions the mod doesn't cover, and for any other game that speaks TCP/UDP over a local port. Play with mod users: rooms are interoperable in both directions.
+
+Version **1.0.3** ships the Rust-rewritten tunneling engine and CLI, plus a standalone Android app with an in-game overlay.
 
 ## Links
 
@@ -15,8 +17,10 @@ The standalone desktop client of VoxLink. **No mod required** — it exists for 
 | CurseForge | https://www.curseforge.com/minecraft/mc-mods/voxlink |
 | QQ Group | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
-
-Downloads live in [Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) (and the Gitee mirror).
+| Releases | https://github.com/AUGUHDAR/VoxLink-app/releases (Gitee mirror) |
+| Development guide | [docs/development.md](docs/development.md) |
+| CLI / launcher integration | [docs/cli-integration.md](docs/cli-integration.md) |
+| Android acceptance checklist | [docs/android-acceptance-checklist.md](docs/android-acceptance-checklist.md) |
 
 ---
 
@@ -26,16 +30,28 @@ Downloads live in [Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) (
 |---|---|---|
 | What it is | Windowed app, click and play | Same engine, no window, made to be driven by a launcher |
 | For whom | Players | Third-party launchers (PCL, WUHUICL, HMCL…), scripts, headless boxes |
-| Size | full | about half of the UI build |
-| Platforms | Windows / Linux / macOS / Android | Windows / Linux / macOS / Android |
+| Size | full | much smaller than the UI build |
+| Platforms | Windows / Linux / macOS (`VoxLink-UI-*`) + Android (`VoxLink-App-android-*.apk`) | Windows / Linux / macOS / Android (arm64, armv7a) |
 
-Both are single files — no installer, nothing in your registry, no runtime to install. Same room format, same features; the CLI build is not a stripped-down client.
+Both are single files — no installer, nothing in your registry, no runtime to install. Same room format, same features; the CLI build is not a stripped-down client. One Rust core (`voxlink-core`) powers the desktop UI, the CLI, and the Android app.
+
+## What's new in 1.0.3
+
+- **Android release**: standalone portrait client — create/join rooms without the mod, plus an **in-game overlay** that floats over Minecraft (FCL / Pojav) for creating/joining rooms and copying the local server address.
+- **Networking engine rewritten in Rust**: hole punching, reliable UDP transport, TURN/peer relay and failover all run on the new implementation.
+- **CLI rewritten in Rust**: same command surface (37 commands) and JSON/NDJSON contract, ready for launchers.
+- Fixes: host-role signalling for joiners, admin room-name blocking, IPv6-less network hosting, TURN local bridge port, stray failover requests, incomplete ModSync manifest caching.
+- Improvements: background path upgrade from relay to direct P2P, faster segmented/resumable ModSync downloads, richer connection logs, distinct log-upload client types.
+
+Full notes: [changelog-1.0.3.md](changelog-1.0.3.md).
 
 ## How to play
 
 **Hosting**: start Minecraft (LAN world or your own server), open the app, create a room, get a **6-digit code**, send it to your friends. No port forwarding, no router config, no server rental, you don't need to know what a public IP is.
 
 **Joining**: type in the code you got. Once the tunnel is up the app hands you an address — `127.0.0.1:<port>` or `hostIp:port` — and you add it in Minecraft's *Multiplayer → Add Server*. That's it.
+
+**On Android**: install the APK, grant notifications (and optionally "display over other apps" for the overlay), start a world in FCL/Pojav, then create or join a room from the app or from the floating ball while still in game. Because Android isolates `/proc/net` per UID, the port picker is manual on Android.
 
 Rooms created by the mod and rooms created by the app join each other's lobbies, and since **1.2.0** rooms can also be mirrored onto **Happy Link**, so Bedrock-side and Happy Link players can drop into your vanilla room.
 
@@ -63,6 +79,21 @@ Multilingual, same 13 languages as the mod: English, Simplified Chinese, Traditi
 
 The CLI build is meant to be embedded: every command answers with a single JSON line, long-running work (creating/joining a room) streams NDJSON events, and `voxlink-cli describe --json` hands you the machine-readable command table, protocol number and capability list so your launcher can check itself before launching. See [docs/cli-integration.md](docs/cli-integration.md).
 
+For Android launchers, the same Rust engine is shipped as `VoxLink-CLI-android-arm64` / `armv7a` — a PIE executable that can be bundled as `jniLibs/<abi>/libvoxlink.so` (byte-identical to the `lib/arm64-v8a/libvoxlink.so` inside the official APK) and executed as a sidecar process. It is not a JNI library; no `System.loadLibrary` needed. Integration details and the same-UID file-access trick are in [docs/cli-integration.md](docs/cli-integration.md).
+
+## For developers
+
+The repository is a Cargo workspace with a shared Rust core and three shells:
+
+- **`voxlink-core`** (`app/rust/desktop/crates/voxlink-core`) — engine, session/signalling, punch/relay/RUDP/TURN, ModSync, tickets, settings, updater, and the loopback UI server.
+- **`voxlink-cli`** (`app/rust/desktop/crates/voxlink-cli`) — the `voxlink` binary; also cross-compiled to Android and run as `libvoxlink.so ui serve`.
+- **Desktop UI** (`app/rust/desktop/src-tauri` + `app/rust/desktop/frontend`) — Tauri 2 shell with a hand-written HTML/CSS/JS frontend (no Node build step).
+- **Android app** (`app/rust/android/platforms`) — zero-dependency Kotlin shell, foreground service, WebView and overlay, running the same Rust engine as a bundled executable.
+
+Requirements: Rust 1.85+, Visual Studio 2022 Build Tools + Windows SDK on Windows, `cargo-tauri` v2 for desktop builds; JDK 17 + Android SDK + NDK 26.3.11579264 for the APK. Tests run with `cargo-host-test.cmd` on Windows or `cargo test -p voxlink-core -p voxlink-cli` elsewhere.
+
+Start here: **[docs/development.md](docs/development.md)** — full architecture, directory map, build/test/CI instructions, IPC & event contracts, Android/Tauri pitfalls, versioning and release checklist.
+
 ## Found a bug?
 
 Use the ticket system inside the app — it attaches your connection log automatically, and you can keep replying and retracting your own messages. Or open an issue at `https://github.com/AUGUHDAR/VoxLink-app/issues`.
@@ -81,7 +112,9 @@ Website: `https://link.voxdev.top/`
 
 # VoxLink 应用端
 
-VoxLink 的独立桌面客户端，**不需要装模组**。它为模组覆盖不到的 Minecraft 版本准备，也给别的游戏用——只要它在本地开一个端口。和模组房双向互通，你建房模组玩家能进，模组建房你也能进。
+VoxLink 的独立客户端——桌面端、安卓端与 CLI。**不需要装模组**。它为模组覆盖不到的 Minecraft 版本准备，也给别的游戏用——只要它在本地开一个端口。和模组房双向互通，你建房模组玩家能进，模组建房你也能进。
+
+**1.0.3** 带来了 Rust 重写的联机引擎与 CLI，以及带游戏内悬浮窗的独立安卓客户端。
 
 ## 相关链接
 
@@ -94,8 +127,10 @@ VoxLink 的独立桌面客户端，**不需要装模组**。它为模组覆盖�
 | CurseForge | https://www.curseforge.com/minecraft/mc-mods/voxlink |
 | QQ群 | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
-
-下载在 [Releases](https://github.com/AUGUHDAR/VoxLink-app/releases)（Gitee 有同步镜像）。
+| 下载（Releases） | https://github.com/AUGUHDAR/VoxLink-app/releases（Gitee 有同步镜像） |
+| 开发文档 | [docs/development.md](docs/development.md) |
+| CLI / 启动器接入 | [docs/cli-integration.md](docs/cli-integration.md) |
+| 安卓真机验收清单 | [docs/android-acceptance-checklist.md](docs/android-acceptance-checklist.md) |
 
 ---
 
@@ -105,18 +140,28 @@ VoxLink 的独立桌面客户端，**不需要装模组**。它为模组覆盖�
 |---|---|---|
 | 是什么 | 有窗口，点开就用 | 同一套引擎，无窗口，给启动器调用 |
 | 给谁用 | 玩家 | 第三方启动器（PCL、WUHUICL、HMCL…）、脚本、无界面机器 |
-| 体积 | 完整 | 约为 UI 版的一半 |
-| 平台 | Windows / Linux / macOS / Android | Windows / Linux / macOS / Android |
+| 体积 | 完整 | 比 UI 版小很多 |
+| 平台 | Windows / Linux / macOS（`VoxLink-UI-*`）+ Android（`VoxLink-App-android-*.apk`） | Windows / Linux / macOS / Android（arm64、armv7a） |
 
 都是单文件——不用安装、不写注册表、不需要额外运行时。**联机引擎、房间格式、协议能力两边是同一份代码**；
-差别只在"要动窗口"的那几件事：浏览目录的原生对话框、模组同步的选择与下载进度、逐屏语言切换，
-CLI 没有对应命令（清单与边界见 `docs/cli-integration.md`）。
+桌面版、CLI 和安卓端共用同一个 Rust 核心 `voxlink-core`。差别只在"要动窗口"的那几件事：浏览目录的原生对话框、模组同步的选择与下载进度、逐屏语言切换，CLI 没有对应命令（清单与边界见 `docs/cli-integration.md`）。
+
+## 1.0.3 更新亮点
+
+- **安卓版正式发布**：独立竖屏客户端，不装模组也能建房加房；带**游戏内悬浮窗**，玩着 MC（FCL / Pojav）也能看大厅、建房、加房、复制本机地址。
+- **联机引擎全面重写为 Rust**：打洞、可靠 UDP 传输、TURN / 玩家中继与热备全部换成新实现。
+- **CLI 改用 Rust 重写**：命令表与 JSON/NDJSON 契约保持不变（37 条命令），给启动器嵌入用。
+- 修复：房主角色的信令误拦、管理员屏蔽房名不生效、无公网 IPv6 建房失败、中继本地端口连不进、热备请求空发、ModSync 清单不完整缓存；优化：中继后台升级直连、分段续传下载提速、连接日志更完整、日志上传区分客户端类型。
+
+完整更新说明见 [changelog-1.0.3.md](changelog-1.0.3.md)。
 
 ## 如何游玩
 
 **建房**：开好 MC（局域网存档或你自己的服务端），打开应用端建房，拿到一个 **6 位房间码**，发给好友。无需端口映射，无需改路由器，无需服务器，你甚至不需要知道公网 IP 是什么。
 
 **加房**：输入好友给的房号。隧道打通后应用端会给你一个地址——`127.0.0.1:<端口>` 或 `hostIp:端口`——在 MC 的「多人游戏 → 添加服务器」里填进去就完事。
+
+**安卓端**：装 APK，允许通知（要用悬浮窗再开「显示在其他应用上层」）；在 FCL/Pojav 开好世界后，切回 VoxLink 或在游戏内点悬浮球，就能建房 / 加房 / 看状态。安卓的 `/proc/net` 按 UID 隔离，探测不到游戏端口，所以端口需要手动填。
 
 应用端建的房会出现在模组大厅里，模组建的房也能在应用端大厅看到。从 **1.2.0** 起房间还能镜像到 **Happy Link**，那边（含基岩版侧）的玩家可以直接进你的原版房。
 
@@ -144,6 +189,21 @@ CLI 没有对应命令（清单与边界见 `docs/cli-integration.md`）。
 
 CLI 版就是为被集成而生的：每条命令回答一行 JSON，建房/加房这类长任务用 NDJSON 逐行推事件，`voxlink-cli describe --json` 直接把机器可读的命令表、协议号和能力清单交给你，启动器可以在拉起之前自检。详见 [docs/cli-integration.md](docs/cli-integration.md)。
 
+安卓启动器可以直接复用同一份引擎：发布资产里的 `VoxLink-CLI-android-arm64` / `armv7a` 是 PIE 可执行文件，改名为 `jniLibs/<abi>/libvoxlink.so` 后作为子进程启动即可（与官方 APK 里的 `lib/arm64-v8a/libvoxlink.so` 逐字节相同），**不是 JNI 库**，不需要 `System.loadLibrary`。同 UID 读取自己游戏目录、环境变量与注意事项都在 [docs/cli-integration.md](docs/cli-integration.md) 的安卓章节。
+
+## 开发与贡献
+
+仓库是 Cargo workspace，一份 Rust 核心套三种壳：
+
+- **`voxlink-core`**（`app/rust/desktop/crates/voxlink-core`）——联机引擎、会话/信令、打洞/中继/RUDP/TURN、ModSync、工单、设置、更新与本机回环 UI 服务。
+- **`voxlink-cli`**（`app/rust/desktop/crates/voxlink-cli`）——`voxlink` 可执行文件；也交叉编译到 Android 后以 `libvoxlink.so ui serve` 运行。
+- **桌面 UI**（`app/rust/desktop/src-tauri` + `app/rust/desktop/frontend`）——Tauri 2 壳 + 手写原生 HTML/CSS/JS 前端（无需 Node 构建）。
+- **安卓 App**（`app/rust/android/platforms`）——零第三方依赖的 Kotlin 壳、前台服务、WebView 与悬浮窗，运行同一份 Rust 引擎。
+
+环境要求：Rust 1.85+；Windows 需要 VS 2022 Build Tools + Windows SDK；桌面构建需要 `cargo-tauri` v2；安卓 APK 需要 JDK 17 + Android SDK + NDK 26.3.11579264。Windows 测试用 `scripts\cargo-host-test.cmd`，其他平台直接 `cargo test -p voxlink-core -p voxlink-cli`。
+
+先从 **[docs/development.md](docs/development.md)** 开始：完整架构、目录说明、构建/测试/CI、IPC 与事件契约、Tauri/Android 踩坑清单、版本与发布流程都在里面。
+
 ## 遇到 BUG 怎么办
 
 优先用应用内的工单系统——它会自动带上你的连接日志，你可以继续追问、也能撤回自己发的最后一条。或者去 `https://github.com/AUGUHDAR/VoxLink-app/issues` 开 issue。
@@ -152,6 +212,6 @@ CLI 版就是为被集成而生的：每条命令回答一行 JSON，建房/加�
 
 ## 技术原理
 
-**UDP 打洞 + STUN** 做 NAT 探测与打洞，链路建立后用自研 **可靠 UDP 传输** 承载游戏流量，失败时由 **标准 TURN（RFC 5766）** 与 **玩家中继** 兜底。信令服务器仅在握手阶段交换地址，游戏数据不经过服务器。Rust 实现（Tauri 2 桌面端，CLI 版零 GUI 依赖）；安卓端是 Kotlin 原生壳，把同一份 Rust 引擎作为随包 sidecar 运行。部分代码由 AI 辅助生成。
+**UDP 打洞 + STUN** 做 NAT 探测与打洞，链路建立后用自研 **可靠 UDP 传输** 承载游戏流量，失败时由 **标准 TURN（RFC 5766）** 与 **玩家中继** 兜底。信令服务器仅在握手阶段交换地址，游戏数据不经过服务器。核心用 Rust 实现（桌面端 Tauri 2，CLI 版零 GUI 依赖）；安卓端是 Kotlin 原生壳，把同一份 Rust 引擎作为随包 sidecar 运行。部分代码由 AI 辅助生成。
 
 官网：`https://link.voxdev.top/`

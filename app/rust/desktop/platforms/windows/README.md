@@ -1,7 +1,8 @@
-# 平台构建说明
+# Windows 平台构建说明
 
-Windows、Linux、macOS 共用 `VoxLink-app/` 根目录的 Go/Wails 核心，不复制源码。
+共享的 Rust 核心与 Tauri 2 桌面壳在 `app/rust/desktop/`，不按平台复制源码。
 
-- Windows：`scripts/build-all.sh`；UI 使用 `desktop,production` 标签。
-- Linux：CI 安装 GTK/WebKitGTK，并追加 `webkit2_41` 标签。
-- macOS：CI 分别构建 `darwin/arm64` 与 `darwin/amd64`。
+- 环境：Rust 1.85+、Visual Studio 2022 Build Tools（MSVC）+ Windows SDK。
+- CLI：`cargo build -p voxlink-cli --release`，或 `cmd /c scripts\cargo-host-build.cmd x86_64-pc-windows-msvc`。
+- UI：`cmd /c scripts\tauri-build.cmd`，产物为 `target/release/voxlink-desktop.exe`（单文件便携，无安装包）。
+- 完整开发、测试与发布说明见 [`docs/development.md`](../../../../../docs/development.md)。

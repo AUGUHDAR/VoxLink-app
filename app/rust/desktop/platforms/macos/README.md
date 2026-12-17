@@ -1,7 +1,7 @@
-# 平台构建说明
+# macOS 平台构建说明
 
-Windows、Linux、macOS 共用 `VoxLink-app/` 根目录的 Go/Wails 核心，不复制源码。
+共享的 Rust 核心与 Tauri 2 桌面壳在 `app/rust/desktop/`，不按平台复制源码。
 
-- Windows：`scripts/build-all.sh`；UI 使用 `desktop,production` 标签。
-- Linux：CI 安装 GTK/WebKitGTK，并追加 `webkit2_41` 标签。
-- macOS：CI 分别构建 `darwin/arm64` 与 `darwin/amd64`。
+- CLI：`cargo build -p voxlink-cli --release --target aarch64-apple-darwin`；`x86_64-apple-darwin` 在 arm64 runner 上交叉编译并用 Rosetta 冒烟验证。
+- UI：`cd app/rust/desktop/src-tauri && cargo tauri build --no-bundle`，产物 `target/release/voxlink-desktop`；发布版由 `.github/workflows/release.yml` 的 `ui-macos-arm64` job 构建。
+- 完整说明见 [`docs/development.md`](../../../../../docs/development.md)。
