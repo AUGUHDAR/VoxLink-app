@@ -18,9 +18,6 @@ Version **1.0.3** ships the Rust-rewritten tunneling engine and CLI, plus a stan
 | QQ Group | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
 | Releases | https://github.com/AUGUHDAR/VoxLink-app/releases (Gitee mirror) |
-| Development guide | [docs/development.md](docs/development.md) |
-| CLI / launcher integration | [docs/cli-integration.md](docs/cli-integration.md) |
-| Android acceptance checklist | [docs/android-acceptance-checklist.md](docs/android-acceptance-checklist.md) |
 
 ---
 
@@ -77,9 +74,9 @@ Multilingual, same 13 languages as the mod: English, Simplified Chinese, Traditi
 
 ## For launcher developers
 
-The CLI build is meant to be embedded: every command answers with a single JSON line, long-running work (creating/joining a room) streams NDJSON events, and `voxlink-cli describe --json` hands you the machine-readable command table, protocol number and capability list so your launcher can check itself before launching. See [docs/cli-integration.md](docs/cli-integration.md).
+The CLI build is meant to be embedded: every command answers with a single JSON line, long-running work (creating/joining a room) streams NDJSON events, and `voxlink-cli describe --json` hands you the machine-readable command table, protocol number and capability list so your launcher can check itself before launching. See the CLI & launcher integration section in [docs/development.md](docs/development.md).
 
-For Android launchers, the same Rust engine is shipped as `VoxLink-CLI-android-arm64` / `armv7a` — a PIE executable that can be bundled as `jniLibs/<abi>/libvoxlink.so` (byte-identical to the `lib/arm64-v8a/libvoxlink.so` inside the official APK) and executed as a sidecar process. It is not a JNI library; no `System.loadLibrary` needed. Integration details and the same-UID file-access trick are in [docs/cli-integration.md](docs/cli-integration.md).
+For Android launchers, the same Rust engine is shipped as `VoxLink-CLI-android-arm64` / `armv7a` — a PIE executable that can be bundled as `jniLibs/<abi>/libvoxlink.so` (byte-identical to the `lib/arm64-v8a/libvoxlink.so` inside the official APK) and executed as a sidecar process. It is not a JNI library; no `System.loadLibrary` needed. Integration details and the same-UID file-access trick are in the CLI & launcher integration section of [docs/development.md](docs/development.md).
 
 ## For developers
 
@@ -92,7 +89,7 @@ The repository is a Cargo workspace with a shared Rust core and three shells:
 
 Requirements: Rust 1.85+, Visual Studio 2022 Build Tools + Windows SDK on Windows, `cargo-tauri` v2 for desktop builds; JDK 17 + Android SDK + NDK 26.3.11579264 for the APK. Tests run with `cargo-host-test.cmd` on Windows or `cargo test -p voxlink-core -p voxlink-cli` elsewhere.
 
-Start here: **[docs/development.md](docs/development.md)** — full architecture, directory map, build/test/CI instructions, IPC & event contracts, Android/Tauri pitfalls, versioning and release checklist.
+Start here: **[docs/development.md](docs/development.md)** — full architecture, directory map, build/test/CI instructions, IPC & event contracts, CLI & launcher integration, Android/Tauri pitfalls, versioning and release flow.
 
 ## Found a bug?
 
@@ -128,9 +125,6 @@ VoxLink 的独立客户端——桌面端、安卓端与 CLI。**不需要装模
 | QQ群 | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
 | 下载（Releases） | https://github.com/AUGUHDAR/VoxLink-app/releases（Gitee 有同步镜像） |
-| 开发文档 | [docs/development.md](docs/development.md) |
-| CLI / 启动器接入 | [docs/cli-integration.md](docs/cli-integration.md) |
-| 安卓真机验收清单 | [docs/android-acceptance-checklist.md](docs/android-acceptance-checklist.md) |
 
 ---
 
@@ -144,7 +138,7 @@ VoxLink 的独立客户端——桌面端、安卓端与 CLI。**不需要装模
 | 平台 | Windows / Linux / macOS（`VoxLink-UI-*`）+ Android（`VoxLink-App-android-*.apk`） | Windows / Linux / macOS / Android（arm64、armv7a） |
 
 都是单文件——不用安装、不写注册表、不需要额外运行时。**联机引擎、房间格式、协议能力两边是同一份代码**；
-桌面版、CLI 和安卓端共用同一个 Rust 核心 `voxlink-core`。差别只在"要动窗口"的那几件事：浏览目录的原生对话框、模组同步的选择与下载进度、逐屏语言切换，CLI 没有对应命令（清单与边界见 `docs/cli-integration.md`）。
+桌面版、CLI 和安卓端共用同一个 Rust 核心 `voxlink-core`。差别只在"要动窗口"的那几件事：浏览目录的原生对话框、模组同步的选择与下载进度、逐屏语言切换，CLI 没有对应命令（清单与边界见开发文档的「CLI 接入与启动器开发」章节）。
 
 ## 1.0.3 更新亮点
 
@@ -187,9 +181,9 @@ VoxLink 的独立客户端——桌面端、安卓端与 CLI。**不需要装模
 
 ## 给启动器开发者
 
-CLI 版就是为被集成而生的：每条命令回答一行 JSON，建房/加房这类长任务用 NDJSON 逐行推事件，`voxlink-cli describe --json` 直接把机器可读的命令表、协议号和能力清单交给你，启动器可以在拉起之前自检。详见 [docs/cli-integration.md](docs/cli-integration.md)。
+CLI 版就是为被集成而生的：每条命令回答一行 JSON，建房/加房这类长任务用 NDJSON 逐行推事件，`voxlink-cli describe --json` 直接把机器可读的命令表、协议号和能力清单交给你，启动器可以在拉起之前自检。详见开发文档的「CLI 接入与启动器开发」章节：[docs/development.md](docs/development.md)。
 
-安卓启动器可以直接复用同一份引擎：发布资产里的 `VoxLink-CLI-android-arm64` / `armv7a` 是 PIE 可执行文件，改名为 `jniLibs/<abi>/libvoxlink.so` 后作为子进程启动即可（与官方 APK 里的 `lib/arm64-v8a/libvoxlink.so` 逐字节相同），**不是 JNI 库**，不需要 `System.loadLibrary`。同 UID 读取自己游戏目录、环境变量与注意事项都在 [docs/cli-integration.md](docs/cli-integration.md) 的安卓章节。
+安卓启动器可以直接复用同一份引擎：发布资产里的 `VoxLink-CLI-android-arm64` / `armv7a` 是 PIE 可执行文件，改名为 `jniLibs/<abi>/libvoxlink.so` 后作为子进程启动即可（与官方 APK 里的 `lib/arm64-v8a/libvoxlink.so` 逐字节相同），**不是 JNI 库**，不需要 `System.loadLibrary`。同 UID 读取自己游戏目录、环境变量与注意事项都在 [docs/development.md](docs/development.md) 的「CLI 接入与启动器开发」章节。
 
 ## 开发与贡献
 
@@ -202,7 +196,7 @@ CLI 版就是为被集成而生的：每条命令回答一行 JSON，建房/加�
 
 环境要求：Rust 1.85+；Windows 需要 VS 2022 Build Tools + Windows SDK；桌面构建需要 `cargo-tauri` v2；安卓 APK 需要 JDK 17 + Android SDK + NDK 26.3.11579264。Windows 测试用 `scripts\cargo-host-test.cmd`，其他平台直接 `cargo test -p voxlink-core -p voxlink-cli`。
 
-先从 **[docs/development.md](docs/development.md)** 开始：完整架构、目录说明、构建/测试/CI、IPC 与事件契约、Tauri/Android 踩坑清单、版本与发布流程都在里面。
+先从 **[docs/development.md](docs/development.md)** 开始：完整架构、目录说明、构建/测试/CI、IPC 与事件契约、CLI 接入与启动器开发、Tauri/Android 踩坑、版本与发布流程都在这一个文档里。
 
 ## 遇到 BUG 怎么办
 

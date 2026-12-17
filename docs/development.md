@@ -40,9 +40,7 @@ VoxLink-app/
 │       │   └── platforms/{windows,linux,macos}/README.md
 │       └── android/platforms/              # Android Gradle 工程（Kotlin）
 ├── docs/
-│   ├── development.md                      # 本文
-│   ├── cli-integration.md                  # CLI / 启动器 / Android sidecar 接入说明
-│   └── android-acceptance-checklist.md     # 安卓真机验收清单
+│   ├── development.md                      # 本文（含构建、架构、CLI / 启动器接入、发布）
 ├── scripts/                                # 本地构建/测试/安卓辅助脚本
 ├── .github/workflows/{ci,release}.yml      # CI 与多平台发布
 ├── changelog-1.0.3.md                      # 版本更新说明（release 正文来源）
@@ -105,7 +103,7 @@ Android 签名材料（`app/rust/android/platforms/keystore.properties` 与 `key
   - `modsync gate/download/state/wait/cancel/bypass/clear/skipped/note/host-status/rebuild/settings/settings save`
   - `ui serve`（本机回环 HTTP/WS 宿主，Android 和移动端 WebView 用）
 - CLI 退出码：`0` 成功；`1` 业务失败（参数值不合法、当前状态不允许、服务端拒绝等）；`2` 用法错误（命令不存在或参数解析失败）。不要合并 `1` 和 `2`。
-- 一次性命令与驻留进程的边界、NDJSON 字段说明见 [`docs/cli-integration.md`](cli-integration.md)。
+- 一次性命令与驻留进程的边界、NDJSON 字段说明与启动器接入契约见 §8。
 
 ### 4.3 Android 构建
 
@@ -284,7 +282,7 @@ OverlayService（前台服务，specialUse）
   - 监听 `127.0.0.1`；路由 `/ws`、`/api/upload`、`/api/lang`、`/api/{method}`，其余 GET 走 `MobileAssets`（`frontend-mobile/dist` 编译期内嵌）。
   - 除静态资源外所有 `/api`、`/api/lang`、`/api/upload`、`/ws` 都要 token；`/api/{method}` 的 body 是参数 JSON/字符串/数组，统一由 `api_output` 映射到与桌面相同的信封。
   - 就绪日志输出到 stderr；stdout 保留信封与事件。
-- `--client-tag`（≤10 字）、`serverUrl` 固定为编译期生产地址等参数边界见 `docs/cli-integration.md`。
+- `--client-tag`（≤10 字）、`serverUrl` 固定为编译期生产地址等参数边界见 §8.4。
 
 ## 6. 配置、环境变量与运行数据
 
@@ -356,12 +354,158 @@ OverlayService（前台服务，specialUse）
 发布步骤：
 
 1. 跑 `cargo fmt --all -- --check`、`cargo clippy ... -D warnings`、核心+CLI 测试（Windows 用 `scripts\cargo-host-test.cmd`）。
-2. 本地 `cmd /c scripts\tauri-build.cmd` 验证桌面 exe；Android 改动用 `bash scripts/build-android.sh` 出包并按 [`android-acceptance-checklist.md`](android-acceptance-checklist.md) 真机验收。
+2. 本地 `cmd /c scripts\tauri-build.cmd` 验证桌面 exe；Android 改动用 `bash scripts/build-android.sh` 出包并做真机验收。
 3. 提交并打 tag（`1.0.x` 或 `v1.0.x`，CI 两形态都收），推送到 GitHub 触发 `release.yml`；等 8 个 build + release job 成功，核对 `SHA256SUMS-v<ver>.txt` 与线上资产大小/摘要。
 4. 把本地产出的 Android 资产（APK、arm64/armv7a CLI、`SHA256SUMS-android-v<ver>.txt`）补到 Release。
 5. Gitee 镜像需要另行同步同名 Release 资产和校验和文件；替换旧资产时注意先删后传并保留未变更的 Android 资产。
 
-## 8. 排障与相关文档
+## 8. CLI 接入与启动器开发
+
+> 面向启动器、脚本和 Android 集成作者。CLI 与桌面/安卓 UI 编译的是同一份联机引擎（`voxlink-core` 的 `engine`、`punch_driver`、`protocol::stun`、`transport::rudp_conn`、`relay`、`net::bridge`、`protocol::std_turn`、`relay::auto`、`session` 均无 feature 门控），打洞、TURN、中继、互通行为一致。当前 **37 条命令**，以 `voxlink-cli describe --json` 的实时输出为准。
+>
+> 功能对齐情况：ModSync 已补齐全套命令，`room join` 默认走必装模组门控（`--modsync gate|apply|skip|off`，默认 `gate`）；仍需图形环境的功能（原生目录选择、工单附件选择框、开浏览器）在 CLI 下用路径参数替代（`--files`、`modsync settings save --json` 里给 `modsDir`）；CLI 另有 `relay status` / `relay list` / `ticket viewed`。命令与字段尽量保持向后兼容，若有调整会在同一版本线保留兼容路径并在发版说明标注。
+
+### 8.1 基本形态与统一信封
+
+发布资产名是 `VoxLink-CLI-<os>-<arch>-v<版本>`，可执行文件名是 `voxlink`（下文 `voxlink-cli` 指的就是它，重命名不影响行为）。
+
+```text
+voxlink-cli <域> <动作> [参数]              # 一次性命令：stdout 输出一行 JSON 后退出
+voxlink-cli <域> <动作> --events ndjson    # 长任务：结果行 + 逐行事件流，进程保持存活
+voxlink-cli describe --json                # 机器可读：命令表 + 协议号 + 能力清单 + 事件/退出码表
+voxlink-cli --version                      # 版本与协议号
+```
+
+统一信封与错误码见 §5.2。启动器按 `code` 分支即可，`message` 是给人看的文案，不要拿来做逻辑匹配。`describe --json` 的 `knownDefects` 记录的是与旧 Go 版对齐时保留的行为边界，不是当前新缺陷。
+
+### 8.2 事件流（`--events ndjson`）
+
+每行一个 JSON 事件；字段契约总表见 §5.2，启动器重点看这几项：
+
+```json
+{"event":"session:state","state":"joining","room":{...},"ts":1730000000000}
+{"event":"conn:state","phase":"p2p","status":"trying","address":"","detail":"","ts":1730000000000}
+{"event":"conn:state","phase":"direct","status":"success","address":"127.0.0.1:51234","detail":"","ts":1730000001000}
+{"event":"net:log","level":"info","msg":"...","ts":1730000001000}
+```
+
+| 事件 | 用途 | 注意 |
+|---|---|---|
+| `session:state` | 会话/房间状态变化 | `state`=`idle`/`creating`/`hosting`/`joining`/`in_room`；`room.*` 是服务端回包 |
+| `conn:state` | 连接流程（打洞/中继） | **`address` 是本机桥接地址**（`127.0.0.1:<随机端口>`），MC 填这个，不是房主公网 IP；`phase`=`p2p`/`direct`/`prelay`/`turn`/`fed`，`status`=`trying`/`success`/`failed` |
+| `net:log` | 逐行诊断日志 | `level`/`msg`；打洞失败原因、NAT 分级、中继决策都在这里 |
+| `signal` | 原始信令（调试用） | `type`/`from`/`data` |
+
+`room create` / `room join` 的结果行与事件都按行 JSON 解析，通过 `event` 字段区分，**不要按固定行号偏移**；拿到 `conn:state` 的 `address` 就写进 MC 服务器地址，不用等流程全部结束（后续还可能从 `turn`/`prelay` 平滑切到 `direct`，地址字段/状态会继续推）。
+
+### 8.3 典型集成流程与 `--client-tag`
+
+```text
+voxlink-cli room create --name "我的服" --port 25565 --events ndjson
+voxlink-cli room join --code AB12CD --events ndjson
+voxlink-cli room leave
+```
+
+`room create` 可以带来源标签，服务端后台与大厅的"标签"行会原样显示它——模组房显示 `forge` / `neoforge` 这类加载器名，启动器房显示你给的词：
+
+```text
+voxlink-cli room create --name "我的服" --port 25565 --client-tag "星光启动器"
+```
+
+- 最长 **10 个字**（中文一字算一个），超了报 `INVALID_PARAMS`，不会静默截断。
+- 允许字母、数字、下划线、连字符、中文、单个空格；大小写不敏感（存小写）。
+- 引号、尖括号、控制字符会被剔掉，剔完为空视为没传。
+- 长期固定标签：`voxlink-cli settings save --client-tag pcl2`；建房时带 `--client-tag` 以当次为准，不影响持久值。
+- 不传时，应用端房在后台按客户端类型显示为 `APP`。
+
+其余命令（设置、工单、中继开关、ModSync 等）用 `describe --json` 枚举。
+
+### 8.4 退出码与参数边界
+
+| 退出码 | 含义 | 例子 |
+|---|---|---|
+| `0` | `{"ok":true,...}` | 正常返回 |
+| `1` | 业务失败：参数值不合法、当前状态不允许、服务端拒绝 | `INVALID_PARAMS`、`NO_SESSION`、`TICKET_NOT_FOUND`、`ROOM_NOT_FOUND` |
+| `2` | 用法错误：命令不存在或命令行解析失败 | `USAGE`（`voxlink-cli room nope`） |
+
+**不要把 `1` 和 `2` 合并处理**：`2` 说明命令拼错，升级 CLI 时会静默失效；`1` 说明命令对、只是这次不该做。两种都应在启动器里给不同提示。
+
+实测参数边界：
+
+- `--client-tag`：≤10 个字，超了 `INVALID_PARAMS` 并告知当前字数。
+- `settings save --theme`：只接受 `light` / `dark`，其它值 `INVALID_PARAMS`，不落盘。
+- `settings save --language`：只接受 `auto` 或 `settings get` 返回的 `languages` 代码。
+- `serverUrl`：**不可改**，永远等于编译期生产地址；`settings.json` 里的历史自定义值读入时会被丢弃。
+- `net stun`：返回服务端看到的公网 IP（不含 NAT 分级）；NAT 分级看驻留进程事件流里的 `stun_probe_done nat=...`（或 `room create` 日志）。
+- `net ports`：只列按命令行特征识别出的 **MC Java 进程**监听端口；别的程序占用 25565 不会出现在这里。
+- `ui serve`：回环 HTTP/WS 宿主，参数与端口文件见 §5.5。
+
+### 8.5 一次性调用 ≠ 能操作别人的会话（最容易踩）
+
+会话（房号、token、信令连接、打洞状态）**活在那个进程里**，进程之间没有 IPC：
+
+```text
+voxlink-cli room create --name 房名 --port 25565   # 打印结果后立刻退出
+voxlink-cli room status                            # → {"ok":true,"data":{...}} 空会话
+voxlink-cli room update --name 新名                 # → NO_SESSION
+```
+
+- **要持续操作一个房间，就必须在带 `--events ndjson` 的那个进程存活期间操作它**；进程退出后房间不会立刻消失，而是靠服务端心跳 TTL（约 300 秒）自然过期，不能指望"再开一个进程去改名/退房"。
+- 让进程活着：`--events ndjson`（结果行后持续推事件）+ `--timeout 0`（不限时长）；收 `SIGINT`/`SIGTERM` 会优雅离场并请求 `/room/leave`。
+- 只要一次性快照（查大厅、查房、查工单）：不带 `--events` 即可，退出即结束。
+
+### 8.6 Android 启动器适配（v1.0.3+）
+
+Android 侧是**同一个可执行二进制**，不是 JNI 库：
+
+| 产物 | 用途 |
+|---|---|
+| `VoxLink-CLI-android-arm64-vX.Y.Z` | 独立可执行（Termux / 启动器私有目录） |
+| `VoxLink-CLI-android-armv7a-vX.Y.Z` | 32 位设备（NDK clang 外部链接构建） |
+| APK 内 `lib/arm64-v8a/libvoxlink.so` | 与 arm64 CLI **逐字节相同**（可用 SHA-256 核对） |
+
+#### 同 UID 直读：启动器最省事的做法
+
+启动器 exec 本引擎 → 引擎继承启动器的 UID → 直接读启动器自己的游戏目录，零权限弹窗，ModSync 完整可用。这是安卓上不需要"所有文件访问"权限就能读 `Android/data/<包名>/` 的方式（目录按 UID 隔离，不是按路径）。推荐把二进制放进自己的 `nativeLibraryDir`（`lib*.so` 会被系统解压并带可执行位）或私有目录，然后：
+
+```java
+ProcessBuilder pb = new ProcessBuilder(
+    new File(getApplicationInfo().nativeLibraryDir, "libvoxlink.so").getAbsolutePath(),
+    "room", "join", "--code", "ABC123", "--events", "ndjson", "--timeout", "0");
+pb.environment().put("VOXLINK_HOME", getFilesDir().getAbsolutePath());
+pb.environment().put("VOXLINK_EXT_ROOT", Environment.getExternalStorageDirectory().getAbsolutePath());
+pb.environment().put("VOXLINK_MODS_DIR", myMinecraftDir + "/mods");  // 可选：直接指定
+pb.redirectErrorStream(true);
+Process p = pb.start();
+```
+
+拿地址给 MC：读 `conn:state` 事件里的 `address`（`127.0.0.1:<随机端口>`），填进启动器的服务器地址字段。
+
+环境变量完整说明见 §6.1；Android 必须传 `VOXLINK_HOME`（系统不提供桌面那套配置目录 API），按需传 `VOXLINK_EXT_ROOT` / `VOXLINK_MODS_DIR`。
+
+权限与路径注意：
+
+- **`/proc/net` 按 UID 隔离**：`net ports` 在 Android 返回 `DETECT_FAILED`，这是设计行为；启动器应自己知道本地端口（FCL"对局域网开放"会给端口），`--port` 直接传。
+- 安卓自更新不生效（`CheckUpdate` 只返回提示文字），升级由启动器/应用商店负责。
+- 若游戏目录在 `Android/data` 下且**不是**启动器自己的 UID，引擎读不到——把游戏目录改到公共存储，或用 `VOXLINK_MODS_DIR` 显式指定。
+- 二进制必须是 **PIE**（产物已是 `ELF ... pie executable, interpreter /system/bin/linker64`），`chmod +x` 后可执行；**不要放在外部存储目录执行**（Android 10+ 禁止）。
+
+APK 与本引擎的关系：官方 APK 只是本仓库提供的 Kotlin 壳（WebView + 前台服务），它自己也 exec 同一个 `libvoxlink.so`。启动器不需要依赖 APK 安装，把二进制内置进自己包里即可，两者互不冲突（可同时安装，各自独立 UID 与房间）。
+
+自检：
+
+```bash
+# 二进制架构与可执行性
+file VoxLink-CLI-android-arm64-v1.0.3       # → ELF 64-bit LSB pie executable, ARM aarch64
+
+# 与 APK 内的引擎是否同一份
+sha256sum VoxLink-CLI-android-arm64-v1.0.3
+unzip -p VoxLink-App-android-v1.0.3.apk lib/arm64-v8a/libvoxlink.so | sha256sum
+```
+
+如果第三方 App 想自己做悬浮窗/界面，可直接复用本机 HTTP API：`/api/GetSessionState`、`/api/GetConnState`、`/api/CreateRoom`、`/api/JoinRoom`、`/api/LeaveRoom`，信封与桌面绑定面一致；`conn:state` 是推送事件，需要快照时用 `GetConnState`（返回最近一次 phase/status/address）。官方 APK 的悬浮窗实现见 §5.4。
+
+## 9. 排障与相关文档
 
 | 现象 | 先查什么 |
 |---|---|
@@ -373,7 +517,5 @@ OverlayService（前台服务，specialUse）
 
 相关文档：
 
-- [`docs/cli-integration.md`](cli-integration.md)：CLI 契约、NDJSON 事件、启动器与 Android sidecar 接入。
-- [`docs/android-acceptance-checklist.md`](android-acceptance-checklist.md)：安卓真机验收项与已知限制。
 - [`changelog-1.0.3.md`](../changelog-1.0.3.md)：1.0.3 变更说明。
 - Issue：`https://github.com/AUGUHDAR/VoxLink-app/issues`（附双方日志与网络环境）。
