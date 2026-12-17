@@ -9,6 +9,7 @@ VoxLink App lets you play with friends without installing the mod. It works with
 | | |
 |---|---|
 | Official Website | https://link.voxdev.top/ |
+| VoxLink App (Gitee) | https://gitee.com/AUGUHDAR/VoxLink-app |
 | VoxLink mod (GitHub) | https://github.com/AUGUHDAR/VoxLink |
 | VoxLink mod (Gitee) | https://gitee.com/AUGUHDAR/VoxLink |
 | MC Wiki (mcmod.cn) | https://www.mcmod.cn/class/28295.html |
@@ -16,10 +17,6 @@ VoxLink App lets you play with friends without installing the mod. It works with
 | CurseForge | https://www.curseforge.com/minecraft/mc-mods/voxlink |
 | QQ Group | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
-
-## Download
-
-Latest builds are on [GitHub Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) and [Gitee 发行版](https://gitee.com/AUGUHDAR/VoxLink-app/releases). Desktop builds are single files you can run directly. Android comes as an APK.
 
 ## How to use
 
@@ -71,6 +68,7 @@ VoxLink 应用端不用装模组，打开就能和朋友联机。支持 Minecraf
 | | |
 |---|---|
 | 官网 | https://link.voxdev.top/ |
+| VoxLink 应用端（Gitee） | https://gitee.com/AUGUHDAR/VoxLink-app |
 | VoxLink 模组（GitHub） | https://github.com/AUGUHDAR/VoxLink |
 | VoxLink 模组（Gitee） | https://gitee.com/AUGUHDAR/VoxLink |
 | MC百科 | https://www.mcmod.cn/class/28295.html |
@@ -78,10 +76,6 @@ VoxLink 应用端不用装模组，打开就能和朋友联机。支持 Minecraf
 | CurseForge | https://www.curseforge.com/minecraft/mc-mods/voxlink |
 | QQ群 | https://qm.qq.com/cgi-bin/qm/qr?k=OEkk9L8m8jdFMkbGDhKZs0u2U0azLAPo&jump_from=webapi |
 | Discord | https://discord.gg/XaAFxvzPDS |
-
-## 下载
-
-最新版本在 [GitHub Releases](https://github.com/AUGUHDAR/VoxLink-app/releases) 和 [Gitee 发行版](https://gitee.com/AUGUHDAR/VoxLink-app/releases) 下载。桌面版是单文件，打开就能用；安卓版装 APK。
 
 ## 怎么用
 
