@@ -1,186 +1,219 @@
 # Commands
 
-All commands print one JSON envelope unless `--events ndjson` adds event lines around it. Parameters are flags unless marked "via `--json`". Exact metadata is always available from `describe --json`.
+Each command prints one JSON envelope; with `--events ndjson`, event lines interleave with the envelope. Exact parameter metadata is available from `describe --json`.
 
-## Common parameter shapes
+## Common structures
 
-**Room object** (returned inside `room create` events, `room join`, `room info`, `lobby list`, reused by `session:state`):
+### Room object
+
+Returned in `room create` events, `room join`, `room info`, `lobby list` and `session:state`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `code` | string | 6-character room code (`A-Z` without `I/O`, `2-9` without `0/1`), or `HL` + 5 alnum for Happy Link rooms |
+| `code` | string | Room code. 6 characters (`A-Z` without `I/O`, `2-9` without `0/1`), or `HL` plus 5 alphanumerics for Happy Link rooms |
 | `name` | string | Room name |
 | `hostIp` / `hostIpv6` | string | Host public IPv4 / IPv6 (IPv6 may be empty) |
-| `hostPort` | int | Host game port (effective external port after UPnP when known) |
-| `maxPlayers` | int | Max players (default 20) |
-| `currentPlayers` | int | Current players |
-| `hasPassword` | bool | Whether the room has a password |
+| `hostPort` | int | Host game port (external port after UPnP mapping when available) |
+| `maxPlayers` | int | Player limit, default 20 |
+| `currentPlayers` | int | Current player count |
+| `hasPassword` | bool | Whether a password is set |
 | `category` | string | Category id |
-| `gameVersion` | string | Game version (`unknown` if not supplied) |
-| `loader` | string | Mod loader (`unknown` if not supplied) |
+| `gameVersion` | string | Game version, `unknown` when not provided |
+| `loader` | string | Mod loader, `unknown` when not provided |
 | `clientType` | string | `"app"` |
-| `visible` | bool | Listed in lobby |
-| `expiresIn` | int | Seconds until room expiry |
+| `visible` | bool | Listed in the lobby |
+| `expiresIn` | int | Seconds until expiry |
 | `isHost` | bool | Added by the CLI in session objects |
-| extra fields | | Server-provided extras (e.g. `natType`, `nameApproved`, Happy Link fields like `fedSource`, `fedAddress`) — keep unknown fields |
+| other fields | | Server fields such as `natType`, `nameApproved`, `fedSource`, `fedAddress` |
 
-**Envelope**: `{"ok":true,"data":...}` or `{"ok":false,"error":"CODE","code":"CODE","message":"..."}`. Use `code` in logic, `message` in UI.
+### Result envelope
+
+Success: `{"ok":true,"data":...}`
+
+Failure: `{"ok":false,"error":"CODE","code":"CODE","message":"..."}`. `code` is for program logic; `message` is display text.
 
 ## room create
 
-Starts hosting a room in this process and returns immediately; the process must stay alive (`--events ndjson --timeout 0`).
+Creates a room in the current process, returns immediately, and reports state through events. Used with `--events ndjson --timeout 0`.
 
 | Flag | Type | Default | Payload field | Notes |
 |---|---|---|---|---|
-| `--name` | string | — (required) | `name` | Non-empty |
-| `--port` | int | `25565` | `hostPort` | Local game TCP port; must be listening on `127.0.0.1`; `1024`–`65535` |
+| `--name` | string | required | `name` | Non-empty room name |
+| `--port` | int | `25565` | `hostPort` | Local game TCP port, must be listening on `127.0.0.1`, range `1024`–`65535` |
 | `--password` | string | empty | `password` | Optional |
 | `--category` | string | `other` | `category` | Category id |
 | `--loader` | string | `unknown` | `loader` | e.g. `fabric`, `forge`, `neoforge`, `quilt` |
 | `--game-version` | string | `unknown` | `gameVersion` | e.g. `1.20.1` |
 | `--public` | bool | `true` | `visible` | List in lobby |
-| `--client-tag` | string | settings default | `clientTag` | ≤10 chars; see client tag rules in [CLI basics](cli.md) |
+| `--client-tag` | string | settings default | `clientTag` | Up to 10 characters; rules in [CLI basics](cli.md) |
 
-Extra fields available only via `--json`:
+Fields available only through `--json`:
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `maxPlayers` | int | `20` | Clamped to `2`–`100` |
-| `authType` | string | `"OFFLINE"` | Sent to server |
-| `protocolVersion` | int | omitted if ≤0 | MC protocol version |
-| `peerPort` | int | omitted if ≤0 | Peer server port override |
+| `authType` | string | `"OFFLINE"` | Authentication type sent to the server |
+| `protocolVersion` | int | omitted when ≤0 | MC protocol version |
+| `peerPort` | int | omitted when ≤0 | Overrides the peer server port |
 
-Behavior: validates name and port, probes `127.0.0.1:<port>` (`PORT_NOT_LISTENING` if nothing listens), sanitizes client tag (`INVALID_PARAMS`), fetches `/stun` for IPv6 (failure ignored), calls the server. Returns:
+Processing: validates name and port; probes `127.0.0.1:<port>` (returns `PORT_NOT_LISTENING` if nothing listens); validates clientTag (returns `INVALID_PARAMS` when invalid); requests `/stun` for IPv6 (errors ignored); creates the room on the server.
+
+Returns:
 
 ```json
 {"ok":true,"data":{"code":"ABC234","hostToken":"...","name":"My Server","hostIp":"203.0.113.5","hostPort":25565,"expiresIn":300}}
 ```
 
-Then emits `session:state` `{state:"hosting", room:<Room object>}` and later `conn:state` events as the tunnel comes up. `hostToken` is the host's secret; don't display it.
+Then emits `session:state` (`state:"hosting"`, with the full Room object) and `conn:state` events as the tunnel starts. `hostToken` is the host secret.
 
-Errors: `INVALID_PARAMS`, `PORT_NOT_LISTENING`, `SESSION_ACTIVE`, `NETWORK`/`NETWORK_ERROR`, server pass-through codes.
+Errors: `INVALID_PARAMS`, `PORT_NOT_LISTENING`, `SESSION_ACTIVE`, `NETWORK`, `NETWORK_ERROR`, and server error codes passed through.
 
 ## room join
 
 | Flag | Type | Default | Payload field | Notes |
 |---|---|---|---|---|
-| `--code` | string | — (required) | `code` | Case-insensitive; 6-char VoxLink code or `HL` + 5 alnum |
+| `--code` | string | required | `code` | Case-insensitive; 6-character room code or `HL` plus 5 alphanumerics |
 | `--password` | string | empty | `password` | Optional |
-| `--modsync` | string | `gate` | `modsync` | `gate`, `apply`, `skip` or `off`; anything else → `INVALID_PARAMS` |
+| `--modsync` | string | `gate` | `modsync` | `gate`, `apply`, `skip`, `off`; other values return `INVALID_PARAMS` |
 | `--downloadTimeoutSec` | int | `900` | `downloadTimeoutSec` | Wait limit for `apply` |
-| `--json` | object | — | | May include `gameVersion` (string) |
+| `--json` | object | — | | May contain `gameVersion` (string) |
 
-`room join` retries transient failures internally (`NETWORK`, `NETWORK_ERROR`, `CDN_ERROR`, `RATE_LIMITED`, `QUEUED`, `SERVER_BUSY`), honoring server `Retry-After` and emitting `net:log` lines while waiting. It only returns an error envelope when retries exhaust or the error is not retryable (`INVALID_PARAMS`, `ROOM_NOT_FOUND`, etc.).
+Transient errors (`NETWORK`, `NETWORK_ERROR`, `CDN_ERROR`, `RATE_LIMITED`, `QUEUED`, `SERVER_BUSY`) are retried automatically, respecting the server's `Retry-After`; `net:log` lines are emitted while waiting. An error envelope is returned when retries are exhausted or the error is not retryable (`INVALID_PARAMS`, `ROOM_NOT_FOUND`, etc.).
 
 ### ModSync modes
 
-- `gate` (default): runs the ModSync gate first. If allowed → joins. If not allowed → returns `ok:true` with `joined:false`:
+- `gate` (default): runs the gate first. If allowed, joins. Otherwise returns `ok:true` with `joined:false`:
+
   ```json
   {"ok":true,"data":{"joined":false,"reason":"MODSYNC_CHOOSE","gate":{...},"next":["room join --code=ABC234 --modsync=apply","room join --code=ABC234 --modsync=skip","modsync download --code=ABC234"]}}
   ```
-- `skip`: records a bypass for this room code and joins without checking.
-- `off`: joins directly without any gate call.
-- `apply`: runs the gate; if allowed → joins. Otherwise downloads the `downloadable` entries:
-  - nothing downloadable → error `NOTHING_DOWNLOADABLE`
-  - timeout → error `DOWNLOAD_TIMEOUT` (download cancelled)
-  - download outcome not `done` → `ok:true` with `{joined:false, reason:"MODSYNC_DOWNLOAD_NOT_DONE", download:{...}, gate:{...}}`
-  - outcome `done` → joins and adds `modSyncDownload` to the join result.
-  
-On any successful join (including plain gate/off), the result is:
+
+- `skip`: records a bypass for this room code and joins directly.
+- `off`: joins directly without a gate call.
+- `apply`: runs the gate; if allowed, joins. Otherwise downloads the `downloadable` entries:
+  - nothing downloadable: error `NOTHING_DOWNLOADABLE`
+  - wait limit reached: error `DOWNLOAD_TIMEOUT`, download cancelled
+  - download outcome not `done`: returns `ok:true` with `{joined:false, reason:"MODSYNC_DOWNLOAD_NOT_DONE", download:{...}, gate:{...}}`
+  - outcome `done`: joins and adds `modSyncDownload` to the result
+
+Successful join result:
 
 ```json
-{"ok":true,"data":{"clientToken":"...","clientId":"...","room":{"code":"ABC234","isHost":false,"name":"My Server","hostIp":"...","hostPort":25565,...}}}
+{"ok":true,"data":{"clientToken":"...","clientId":"...","room":{"code":"ABC234","isHost":false,"name":"My Server","hostIp":"...","hostPort":25565}}}
 ```
 
-If the gate produced a `pendingNote`, successful join adds `pendingNote` and `noteLevel`. After joining, the process emits `session:state` `{state:"in_room", room}` and then `conn:state` events until `status:"success"`.
+When the gate produced a `pendingNote`, the successful result also contains `pendingNote` and `noteLevel`.
+
+After joining, the process emits `session:state` (`state:"in_room"`, with the Room object) and then `conn:state` events.
 
 ### ModSync gate object
 
-Returned as `data.gate`, `modsync gate` data, or inside modsync download results.
+Returned as `room join`'s `data.gate`, as `modsync gate` data, and inside ModSync download results.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `allowed` | bool | True when `action` is not `"choose"` |
-| `action` | string | `"proceed"` (join allowed) or `"choose"` (user decision needed) |
+| `action` | string | `"proceed"` (join allowed) or `"choose"` (selection needed) |
 | `outcome` | string | `"MANIFEST"`, `"EMPTY"`, `"BYPASSED"`, `"DISABLED"`, `"UNSUPPORTED"`, `"NOT_READY"`, `"NOT_CONFIGURED"` or another status string |
 | `code` | string | Room code |
-| `scope` | string | `"required"` or `"all"` (empty when gate disabled) |
+| `scope` | string | `"required"` or `"all"`; empty when the gate is disabled |
 | `loader` | string | Host loader |
 | `mcVersion` | string | Host game version |
-| `downloadable` | ModSyncEntry[] | Omitted if empty; mods that can be auto-installed |
-| `incompatible` | ModSyncEntry[] | Omitted if empty; incompatible mods |
-| `notfound` | ModSyncEntry[] | Omitted if empty; mods not found by resolver |
-| `unresolvable` | line[] | Omitted if empty; `{key, args?}` display lines |
-| `versionDiff` | line[] | Omitted if empty; `{key, args?}` display lines for skipped version conflicts |
-| `skipKeys` | string[] | Omitted if empty; version-conflict keys |
+| `downloadable` | ModSyncEntry[] | Mods that can be auto-installed; omitted when empty |
+| `incompatible` | ModSyncEntry[] | Incompatible mods; omitted when empty |
+| `notfound` | ModSyncEntry[] | Mods not found; omitted when empty |
+| `unresolvable` | line[] | `{key, args?}` display lines; omitted when empty |
+| `versionDiff` | line[] | Display lines for skipped version conflicts, same shape; omitted when empty |
+| `skipKeys` | string[] | Version-conflict keys; omitted when empty |
 | `pendingNote` | object | Optional `{key, args?}` notice |
-| `noteLevel` | int | 0 normal, higher = more severe |
-| `totalBytes` | int | Sum of sizes in `downloadable` |
+| `noteLevel` | int | Notice level, 0 normal, higher is more severe |
+| `totalBytes` | int | Total bytes of `downloadable` |
 
-**ModSyncEntry** fields (all strings except `size`; empty strings / arrays may appear):
+### ModSyncEntry
 
-`projectId`, `slug`, `title`, `versionNumber`, `fileName`, `url` (download URL), `sha1`, `sha512`, `iconUrl`, `size` (bytes), `loaders` (string[]), `gameVersions` (string[]), `sourceKind` (`mr`, `cf`, `host`, omitted when empty).
+| Field | Type | Meaning |
+|---|---|---|
+| `projectId` | string | Project id |
+| `slug` | string | Project slug |
+| `title` | string | Display title |
+| `versionNumber` | string | Version number |
+| `fileName` | string | File name |
+| `url` | string | Download URL |
+| `sha1` / `sha512` | string | Checksums |
+| `iconUrl` | string | Icon URL |
+| `size` | int | Size in bytes |
+| `loaders` | string[] | Supported loaders |
+| `gameVersions` | string[] | Supported game versions |
+| `sourceKind` | string | `mr`, `cf` or `host`; omitted when empty |
 
-`{key, args?}` line objects are localization keys; you can display `key` or map common keys yourself. The CLI's UI text keys are not required to drive logic.
+A `line` object is `{key, args?}`. `key` is a localization key and can be displayed directly or mapped to text.
 
 ## room leave
 
-No parameters. In a process that owns a session: closes the tunnel, sends `/room/leave`, emits `session:state` `{state:"idle"}`, returns:
+No parameters. In a process with a session: closes the tunnel, calls `/room/leave`, emits `session:state` `{"state":"idle"}`, and returns:
 
 ```json
 {"ok":true,"data":{"left":true}}
 ```
 
-In a process with no session: `{"ok":true,"data":{"left":false}}`. Remember: a separate one-shot process has no session; stop the session child with SIGINT instead.
+In a process without a session: `{"ok":true,"data":{"left":false}}`.
 
 ## room status
 
-No parameters. Returns the current process's snapshot: `{"state":"idle"|"hosting"|"in_room","room":<Room object or null>}`. Only meaningful inside the process that created/joined the room; a new process always reports `idle`.
+No parameters. Returns the current process's session snapshot:
+
+```json
+{"ok":true,"data":{"state":"idle","room":null}}
+```
+
+`state` is `idle`, `hosting` or `in_room`; `room` is a Room object when not `idle`. Other processes always return `idle`.
 
 ## room info
 
-`--code <code>` (or a single positional string / `--json {"code":"..."}`). Fetches public room info. Returns a Room object.
+`--code <code>` (also accepts a single positional string or `--json {"code":"..."}`). Returns the public Room object.
 
 ## room update
 
-Host only, inside the owning session process. Allowed fields (`--json` or flags): `name`, `category`, `visible`/`--public`, `password` (empty string clears the password). Only fields you send are forwarded. Returns `{"ok":true,"data":{}}`. Errors: `NO_SESSION` when not hosting, server errors pass through.
+Host session process only. Accepted fields (flags or `--json`): `name`, `category`, `visible` / `--public`, `password` (empty string clears the password). Only fields present in the request are forwarded.
+
+Returns `{"ok":true,"data":{}}`. Returns `NO_SESSION` outside a host session; server errors pass through.
 
 ## room mods
 
-`--code <code>`. Fetches the room's mod manifest from the server. Returns the server manifest object, typically:
+`--code <code>`. Fetches the room's mod manifest. Example response:
 
 ```json
-{"supported":true,"ready":true,"loader":"fabric","mcVersion":"1.20.1","protocolVersion":"modSync.v1","mods":[{"projectId":"...","title":"...","versionNumber":"...","fileName":"...","url":"...","sha1":"...","size":123,...}],"unknownMods":[{"fileName":"...","sha1":"...","size":123,"title":"..."}]}
+{"supported":true,"ready":true,"loader":"fabric","mcVersion":"1.20.1","protocolVersion":"modSync.v1","mods":[{"projectId":"...","title":"...","versionNumber":"...","fileName":"...","url":"...","sha1":"...","size":123}],"unknownMods":[{"fileName":"...","sha1":"...","size":123,"title":"..."}]}
 ```
 
-`supported:false` means the host does not publish a manifest; `ready:false` means the host is still building it.
+`supported:false` means the host does not publish a manifest; `ready:false` means the manifest is not ready yet.
 
 ## lobby list
 
 | Flag | Type | Default | Payload field | Notes |
 |---|---|---|---|---|
-| `--page` | int | `1` | `page` | Values ≤0 become 1 |
-| `--size` | int | `20` | `size` | Values ≤0 become 20 |
-| `--category` | string | empty | `category` | Filter |
-| `--loader` | string | empty | `loader` | Filter |
-| `--search` | string | empty | `search` | Local, case-insensitive room-name contains filter applied to the fetched page |
-| `--json` | object | — | `source` optional | `source` may be `"voxlink"` or `"happylink"` (other values are not sent) |
+| `--page` | int | `1` | `page` | Values ≤0 are treated as 1 |
+| `--size` | int | `20` | `size` | Values ≤0 are treated as 20 |
+| `--category` | string | empty | `category` | Category filter |
+| `--loader` | string | empty | `loader` | Loader filter |
+| `--search` | string | empty | `search` | Case-insensitive substring filter on room names for the fetched page |
+| `--json` | object | — | optional `source` | `source` accepts `"voxlink"` or `"happylink"`; other values are not sent |
 
-Response:
+Returns:
 
 ```json
-{"ok":true,"data":{"rooms":[{<Room summary>}],"total":12,"page":1,"size":20}}
+{"ok":true,"data":{"rooms":[{...}],"total":12,"page":1,"size":20}}
 ```
 
-When `--search` is non-empty, `total` is replaced with the filtered room count. Room summary objects contain the public Room fields (`code`, `name`, `hostIp`, `hostPort`, `maxPlayers`, `currentPlayers`, `hasPassword`, `category`, `gameVersion`, `loader`, `clientType`, `visible`, `expiresIn`, ...).
+When `--search` is non-empty, `total` is the filtered count. Items in `rooms` contain the public Room fields.
 
 ## lobby categories
 
-No parameters. Returns a JSON object mapping category id to its metadata as provided by the server.
+No parameters. Returns the server's category object mapping category ids to category data.
 
 ## settings get
 
-No parameters. Returns the persistent settings view:
+No parameters. Returns the settings view:
 
 ```json
 {"ok":true,"data":{
@@ -201,80 +234,95 @@ No parameters. Returns the persistent settings view:
 
 ## settings save
 
-Patches and persists `settings.json`, returns the same view as `settings get`.
+Patches and saves `settings.json`, returning the same view as `settings get`.
 
 | Flag | Type | Payload field | Notes |
 |---|---|---|---|
-| `--theme` | string | `theme` | `light` or `dark`; anything else → `INVALID_PARAMS` |
-| `--client-tag` | string | `clientTag` | Sanitized; >10 chars → `INVALID_PARAMS` |
+| `--theme` | string | `theme` | `light` or `dark`; other values return `INVALID_PARAMS` |
+| `--client-tag` | string | `clientTag` | Sanitized; more than 10 characters returns `INVALID_PARAMS` |
 | `--relay-enabled` | bool | `relayEnabled` | Use `--relay-enabled=false` form |
 
-Additional fields passed via `--json`: `language` (must be `auto` or one of `languages`; invalid values are ignored), `autoUPnP` (bool), `autoUpdate` (bool), `logUploadEnabled` (bool), `updatePromptAt` (string). Unknown fields are ignored; `serverUrl` cannot be changed. Write failures return `IO`.
+Additional fields via `--json`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `language` | string | `auto` or a code from `languages`; invalid values are ignored |
+| `autoUPnP` | bool | Automatic UPnP |
+| `autoUpdate` | bool | Automatic update |
+| `logUploadEnabled` | bool | Log upload toggle |
+| `updatePromptAt` | string | Update prompt timestamp marker |
+
+Unknown fields are ignored; `serverUrl` cannot be changed. Write failures return `IO`.
 
 ## relay status / relay list
 
-No parameters. Return the server's relay availability / node list JSON object as-is.
+No parameters. Return the server's relay status / relay node list JSON object.
 
 ## net stun
 
-No parameters. Returns the server's view of the public address/NAT object as-is (contains at least `ip`/`ipv6` style fields when available).
+No parameters. Returns the server's public address object, including `ip` and `ipv6` when available.
 
 ## net ports
 
-No parameters. Detects local listening Minecraft ports. Response:
+No parameters. Detects local listening Minecraft ports:
 
 ```json
 {"ok":true,"data":{"ports":[{"port":25565,"pid":1234}]}}
 ```
 
-On platforms where port discovery is restricted this can fail with code `DETECT_FAILED`; let the user enter the port manually.
+Returns `DETECT_FAILED` when the platform restricts port discovery.
 
 ## ticket commands
 
-Tickets are stored locally in `tickets.json` (max 50 entries) with a per-ticket secret; the secret never appears in CLI output.
+Tickets are stored in local `tickets.json` (maximum 50 entries). Each record carries an access secret that never appears in CLI output.
 
 | Command | Parameters | Returns |
 |---|---|---|
-| `ticket list` | none | `{tickets:[TicketSummary], unread:<int>}` (deleted tickets omitted) |
-| `ticket poll` | none | Polls server for reply state of stored tickets, updates local store, returns same shape as `ticket list` |
-| `ticket submit` | `--text <description>` (payload `description`), `--files <path,path>` | `{id}`; returns `TICKET_EMPTY` if both empty, `INVALID_FILE` for unreadable file, `TICKET_TOO_LARGE` if total files >500 MB |
-| `ticket detail` | `--id <id>` (or single positional) | Server ticket detail object plus `id`; also marks it viewed (clears unread) |
-| `ticket reply` | `--id`, `--text`, `--files` | `{id}`; same file/empty errors |
-| `ticket retract` | `--id`, `--msg <message-id>` | `{id, msg}`; retracts your last follow-up |
-| `ticket viewed` | `--id` | `{ok:true}`; marks read locally and on server |
-| `ticket delete` | `--id` | `{id}`; deletes on server and locally |
+| `ticket list` | none | `{tickets:[TicketSummary], unread:<int>}`, excluding deleted records |
+| `ticket poll` | none | Polls the server for reply state of local tickets, updates the local store, returns the same shape as `ticket list` |
+| `ticket submit` | `--text <description>` (payload field `description`), `--files <path,path>` | `{id}`. Empty text and files: `TICKET_EMPTY`; unreadable file: `INVALID_FILE`; attachments over 500 MB total: `TICKET_TOO_LARGE` |
+| `ticket detail` | `--id <id>` (or a single positional string) | Server ticket detail object with `id` added; marks the ticket as viewed |
+| `ticket reply` | `--id`, `--text`, `--files` | `{id}`; same error codes |
+| `ticket retract` | `--id`, `--msg <message-id>` | `{id, msg}`; retracts the latest follow-up message sent from this device |
+| `ticket viewed` | `--id` | `{ok:true}`; marks read locally and on the server |
+| `ticket delete` | `--id` | `{id}`; deletes on the server and locally |
 
-**TicketSummary**: `{id, timeMs, lastTimeMs, replyCount, hasUnread, deleted}` (times are Unix milliseconds).
+**TicketSummary**: `{id, timeMs, lastTimeMs, replyCount, hasUnread, deleted}`; times are Unix milliseconds.
 
-**TicketDetail** fields to render:
+**TicketDetail**:
 
-- `description` (string), `time` (Unix seconds), `attachments` (`[{name,size}]`)
-- `messages` (array): `{id, text, time (Unix seconds), from: "admin" | "me" | other, attachments: [{name,size}]}`
-- `id` is added by the CLI.
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Ticket id (added by the CLI) |
+| `description` | string | Problem description |
+| `time` | int | Creation time, Unix seconds |
+| `attachments` | array | `[{name, size}]` |
+| `messages` | array | `[{id, text, time, from, attachments}]`; `time` is Unix seconds; `from` is `"admin"`, `"me"` or another value |
 
-Server ticket errors pass through: `TICKET_FORBIDDEN` (this device has no secret for the ticket), `TICKET_NOT_FOUND`, `BAD_RESPONSE`.
+Server ticket errors pass through: `TICKET_FORBIDDEN` (no local secret for the ticket), `TICKET_NOT_FOUND`, `BAD_RESPONSE`.
 
 ## modsync commands
 
-All ModSync state (gate bypass set, skipped keys, pending note, in-flight download) is in-memory per process and uses the configured Mods directory from persisted ModSync settings.
+Gate bypasses, skipped keys, pending notes and in-flight downloads are held in current-process memory. The Mods directory comes from persisted ModSync settings.
 
 | Command | Parameters | Returns / notes |
 |---|---|---|
-| `modsync gate` | `--code`, `--scope required\|all` | Gate object (see above). Read-only; does not join |
-| `modsync download` | `--code`, `--scope`, `--downloadTimeoutSec` (default 900) | Runs gate, starts downloading `downloadable`, waits for final result. Returns `{gate, started:0}` if allowed or nothing downloadable; otherwise `{gate, started:N, download:<DownloadResult>}`. Timeout → `DOWNLOAD_TIMEOUT` (cancels). With `--events ndjson`, progress events stream while it waits, and the process stays alive after the result until stopped |
-| `modsync state` | none | Current process only: `{running:bool, abort:bool, elapsedMs?, last?:<DownloadResult>}` |
-| `modsync wait` | `--timeout-sec` (default 900) | Waits for the current process's download to finish: `{download:<DownloadResult>}` or `DOWNLOAD_TIMEOUT` |
-| `modsync cancel` | none | `{cancelling:true}`; cancels a download in the current process |
-| `modsync bypass` | `--code` (or positional) | `{bypassed:true}`; records a skip for that room code in this process |
-| `modsync clear` | `--code` (or positional) | `{cleared:true}`; clears gate state for that room code |
-| `modsync skipped` | `--keys k1,k2` | `{skipped:<count>}`; remembers version-conflict keys as allowed |
-| `modsync note` | none | `{note:{"level":<int>,"key":"..."} | null}`; takes and clears the pending notice |
-| `modsync host-status` | none | Host-side manifest status: `{configured, loader, mcVersion, modsDir?, cacheFile?, publishOn?, joinCheckOn?, required?<int>, all?<int>, jarCount?, error?}` (`required`/`all` are mod counts) |
-| `modsync rebuild` | none | `{queued:true}`; rebuilds host manifest cache asynchronously. `NOT_CONFIGURED` if no mods dir |
-| `modsync settings` | none | Settings view (below) |
-| `modsync settings save` | — | Unreachable by design (see [CLI basics](cli.md)); do not use |
+| `modsync gate` | `--code`, `--scope required\|all` | Returns the ModSync gate object without joining |
+| `modsync download` | `--code`, `--scope`, `--downloadTimeoutSec` (default 900) | Runs the gate, downloads `downloadable`, waits for the outcome. Returns `{gate, started:0}` when allowed or nothing is downloadable; otherwise `{gate, started:N, download:<DownloadResult>}`. Timeout returns `DOWNLOAD_TIMEOUT` and cancels the download. With `--events ndjson`, progress events are emitted while waiting and the process stays alive after the result until signalled |
+| `modsync state` | none | `{running:bool, abort:bool, elapsedMs?, last?:<DownloadResult>}` |
+| `modsync wait` | `--timeout-sec` (default 900) | Waits for the current process's download: `{download:<DownloadResult>}`; timeout returns `DOWNLOAD_TIMEOUT` |
+| `modsync cancel` | none | `{cancelling:true}`; cancels the current process's download |
+| `modsync bypass` | `--code` (or positional) | `{bypassed:true}`; records a skip for this room code |
+| `modsync clear` | `--code` (or positional) | `{cleared:true}`; clears gate state for this room code |
+| `modsync skipped` | `--keys k1,k2` | `{skipped:<count>}`; records version-conflict keys as allowed |
+| `modsync note` | none | `{note:{"level":<int>,"key":"..."} \| null}`; takes and clears the pending notice |
+| `modsync host-status` | none | `{configured, loader, mcVersion, modsDir?, cacheFile?, publishOn?, joinCheckOn?, required?<int>, all?<int>, jarCount?, error?}`; `required`/`all` are mod counts |
+| `modsync rebuild` | none | `{queued:true}`; rebuilds the host manifest cache asynchronously. Returns `NOT_CONFIGURED` without a Mods directory |
+| `modsync settings` | none | Settings view with `configured`, `instances`, `activeInstance`, `joinRequiredModsCheck`, `hostModSyncPublish`, `modsDir`, `loader`, `mcVersion`, `cacheFile` |
+| `modsync settings save` | — | Exits with code 2 (see [CLI basics](cli.md)) |
+| `ui serve` | `--port`, `--portfile`, `--token` | Starts the built-in local web UI on `127.0.0.1` for mobile shells. `--port 0` picks a free port; `--portfile <path>` writes `{"port":<int>,"token":"<hex>"}` after binding |
 
-**ModSync settings view** (`modsync settings`):
+**ModSync settings view example**:
 
 ```json
 {
@@ -292,8 +340,10 @@ All ModSync state (gate bypass set, skipped keys, pending note, in-flight downlo
 
 **DownloadResult** (final `modsync:download` payload, also `data.download` / `data.last`):
 
-- done: `{"outcome":"done","downloaded":<int>,"restart":true,"restartKeys":[{"key":"...","args":["<n>"]},{"key":"..."}]}`
-- failed: `{"outcome":"failed","downloaded":<int>,"note":{"key":"...","args":[...]},"hint"?:{"key":"..."}}`
-- cancelled: `{"outcome":"cancelled","note":{"key":"..."},"downloaded":<int>}`
+| Case | Shape |
+|---|---|
+| Done | `{"outcome":"done","downloaded":<int>,"restart":true,"restartKeys":[{"key":"...","args":["<n>"]},{"key":"..."}]}` |
+| Failed | `{"outcome":"failed","downloaded":<int>,"note":{"key":"...","args":[...]},"hint"?:{"key":"..."}}` |
+| Cancelled | `{"outcome":"cancelled","note":{"key":"..."},"downloaded":<int>}` |
 
-`restart:true` means the user must restart Minecraft for downloaded mods to load. `restartKeys` and `note`/`hint` are localization keys for your UI.
+`restart:true` means Minecraft must be restarted for the downloaded mods to load. `restartKeys`, `note` and `hint` are localization keys.

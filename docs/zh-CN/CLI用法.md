@@ -1,33 +1,28 @@
 # CLI 用法
 
-## 进程模型
+## 命令格式
 
-每次调用 CLI 只跑一条命令、输出一个结果信封，进程启动时内存里是空的。会话和进行中的下载只属于启动它的那个进程。
+```
+VoxLink-CLI-<os>-<arch> <命令> [选项]
+```
 
-设计启动器时必须记住：
+前两个词决定命令（如 `room create`、`lobby list`）。参数支持 `--name value`、`--name=value`、`-name value` 三种写法。未知参数和多余的位置参数返回用法错误（退出码 2）。
 
-- `room create` / `room join` 必须带 `--events ndjson --timeout 0` 并保持运行。这个进程退出，房间和隧道就没了。
-- `room status`、`room leave`、`modsync state`、`modsync wait`、`modsync cancel`、`modsync note` 都只作用于当前进程。在另一个进程里调用看到的是空会话：`room status` 返回 `{"state":"idle","room":null}`，`room leave` 返回 `{"left":false}`，管不到长驻会话进程。
-- 退房要给会话子进程发 SIGINT/Ctrl+C，它会请求 `/room/leave`、发一条 `session:state` `idle` 再退出。`taskkill`/SIGKILL 不会走清理，房间要等心跳 TTL（约 5 分钟）才消失。
-- 长驻子进程的 stdout 是会话事件的唯一通道。事件不回放，进程一启动就要开始读 stdout；流断了只能停掉子进程重新建房/加房。
-- 持久状态通过文件共享：设置（`settings.json`）、本地工单（`tickets.json`）、日志（`logs/`）、ModSync 设置。这些用一次性命令没问题。
-- 任何命令加了 `--events ndjson`，输出结果后都会继续驻留，等 SIGINT 或 `--timeout`。只给 `room create`、`room join` 或者需要看进度的 `modsync download` 加（处理完结果自己停掉进程）。
+布尔参数使用 `--flag=true` 或 `--flag=false`，也接受 `1/0/t/f/TRUE/FALSE/True/False`。单独写 `--flag` 等价于 `true`，且不会读取下一个词；`--relay-enabled false` 会把 `false` 当作多余位置参数，应写作 `--relay-enabled=false`。
+
+全局参数可以出现在命令词之后的任意位置。
 
 ## 全局参数
 
 | 参数 | 取值 | 说明 |
 |---|---|---|
-| `--events` | `none` \| `ndjson` | `ndjson` 推事件并让进程驻留到信号或超时 |
-| `--timeout` | 时长 | 支持 `90s`、`5m`、`500ms`、`1h`；`0` 或不写表示不限。纯数字按秒算，可以有小数 |
-| `--json` | JSON 对象字符串 | 基础参数载荷，显式参数会覆盖同名字段。必须是 JSON 对象 |
+| `--events` | `none` \| `ndjson` | `ndjson` 在 stdout 输出事件，并使进程驻留 |
+| `--timeout` | 时长 | 支持 `90s`、`5m`、`500ms`、`1h`；`0` 或不写表示不限。纯数字按秒计算，允许小数 |
+| `--json` | JSON 对象 | 基础参数载荷；显式参数覆盖同名字段。必须是 JSON 对象 |
 
-参数写法：`--name value`、`--name=value`、`-name value`。未知参数和多余的位置参数都是用法错误（退出码 2）。布尔参数用 `--flag=true` / `--flag=false`（也接受 `1/0/t/f/TRUE/FALSE/True/False`）；裸写 `--flag` 等于 true，而且**不会**吞掉下一个词，所以 `--relay-enabled false` 会被当成多余位置参数报错，要写 `--relay-enabled=false`。
+## 版本与命令描述
 
-全局参数可以放在命令词之后的任意位置。前两个词决定命令（`room create`、`lobby list` 等）。只收单个字符串的命令也能通过 `--json` 或对应参数传。
-
-## 版本和接口约定
-
-`--version` / `version` 输出信封，`data` 正好六个字段：
+`--version` / `version` 输出结果信封，`data` 包含以下字段：
 
 ```json
 {
@@ -40,9 +35,9 @@
 }
 ```
 
-`os` 和 `arch` 用 Go 命名（`windows`、`linux`、`darwin`；`amd64`、`arm64`、`386`、`arm`）。`capabilities` 是基础能力表，跑 ModSync 时可能追加 `modSyncV1`。
+`os` 和 `arch` 使用平台通用名称（`windows`、`linux`、`darwin`；`amd64`、`arm64`、`386`、`arm`）。`capabilities` 是基础能力表；启用 ModSync 时会追加 `modSyncV1`。
 
-`describe --json` 输出完整的机器可读约定：
+`describe --json` 输出完整的机器可读描述：
 
 ```json
 {
@@ -76,62 +71,74 @@
 }
 ```
 
-`params[].kind` 是 `string`、`int`、`bool`、`strings`（CLI 用逗号分隔，线上是 JSON 数组）。`field` 是 `--json` 里对应的字段名。`default` 为 `null` 表示没有默认值。
+`params[].kind` 为 `string`、`int`、`bool` 或 `strings`（命令行用逗号分隔，JSON 中为字符串数组）。`field` 是对应的 `--json` 字段名。`default` 为 `null` 表示没有默认值。
 
-`describe --json` 的 `events` 数组只列了 4 个旧事件（`session:state`、`conn:state`、`signal`、`net:log`），完整事件看 [事件](事件.md)。
+`describe --json` 的 `events` 数组只包含 `session:state`、`conn:state`、`signal`、`net:log` 四项；CLI 还会输出其他事件，见 [事件](事件.md)。
 
-`--help`、`-h`、`help` 和不带参数运行输出的是给人看的纯文本，不是 JSON，不要解析。
+`--help`、`-h`、`help` 以及不带参数运行输出纯文本帮助信息，不是 JSON。
 
 ## 输出格式
 
-stdout 里只有 JSON 行。每条命令输出一个结果信封：
+stdout 只包含 JSON 行。结果信封格式：
 
 ```json
 {"ok":true,"data":{...}}
 {"ok":false,"code":"ROOM_NOT_FOUND","error":"ROOM_NOT_FOUND","message":"找不到房间"}
 ```
 
-规则：
-
-- 键按字典序排列，字符串做了 Go 风格的 HTML 转义（`<`、`>`、`&` 变成 `\u003c`、`\u003e`、`\u0026`），但仍是标准 JSON，普通解析器正常解。
-- 开了 `--events ndjson` 时事件行和结果行会交错。按有没有 `ok`（结果）或 `event`（事件）区分。
-- 不要假设结果在第一行或最后一行。
-- stderr 可能有诊断输出；要持续读并消费（或者合并到 stdout 一起读），避免管道堵住，但不要解析它。
-- 一直读到 EOF。父进程不读 stdout 会把管道写满，引擎就卡住了。
+- JSON 对象的键按字典序输出；字符串中的 `<`、`>`、`&` 会转义为 `\u003c`、`\u003e`、`\u0026`。输出为标准 JSON。
+- 带 `--events ndjson` 时，事件行与结果信封交错输出。结果信封含 `ok`，事件行含 `event`。
+- 结果信封不一定出现在第一行或最后一行。
+- stderr 可能包含诊断文本，不是 JSON。需要持续读取 stdout 和 stderr，避免管道写满导致进程阻塞。
 
 ## 退出码
 
 | 退出码 | 含义 |
 |---|---|
 | `0` | 结果信封 `ok:true` |
-| `1` | 命令执行了但返回 `ok:false`（本地业务错误或服务端错误） |
-| `2` | 用法错误：命令不存在、参数不存在、缺值或非法、`--json` 非法、`--timeout` 非法、整数/布尔格式错 |
+| `1` | 命令返回 `ok:false`（本地业务错误或服务端错误） |
+| `2` | 用法错误：命令不存在、参数不存在、参数缺失或非法、`--json` 非法、`--timeout` 非法、整数/布尔格式错误 |
 
-参数解析失败也会输出 JSON 信封：`code` 为 `USAGE`（参数/命令/超时错误）或 `INVALID_PARAMS`（`--json` 非法）。退出码和信封两个都要看。
+参数解析失败同样输出 JSON 信封：`code` 为 `USAGE`（参数、命令、超时错误）或 `INVALID_PARAMS`（`--json` 内容非法）。
 
-## 超时和退出
+## 超时与信号
 
-- 不带 `--events ndjson` 时，命令执行完自己退出（受内部网络超时约束）。
-- 带 `--events ndjson` 时，结果信封输出后进程继续运行，直到 SIGINT/SIGTERM 或 `--timeout` 到点。收到信号或超时后会关闭会话（在房里就请求 `/room/leave`）、补发退出日志样本，然后用结果信封对应的退出码退出。
-- `room create`、`room join` 一般很快返回，然后持续推事件。`modsync download` 和 `room join --modsync apply` 会阻塞到下载结束或超时；带 `--events ndjson` 时运行期间会输出进度事件。
+- 不带 `--events ndjson`：命令执行完毕后进程退出。
+- 带 `--events ndjson`：结果信封输出后进程继续运行，直到收到 SIGINT/SIGTERM 或 `--timeout` 到期。此时如果存在房间会话，进程请求 `/room/leave`，写入退出日志，然后以结果信封对应的退出码退出。
+- `room create` 和 `room join` 返回结果后继续输出事件。`modsync download` 和 `room join --modsync apply` 在下载完成或超时前阻塞；带 `--events ndjson` 时运行期间输出进度事件。
+
+## 进程内状态
+
+以下状态仅存在于当前进程内存，其他进程中的同名命令看到的是空状态：
+
+| 命令 | 在其他进程中的结果 |
+|---|---|
+| `room status` | `{"state":"idle","room":null}` |
+| `room leave` | `{"left":false}` |
+| `room update` | `NO_SESSION` |
+| `modsync state` | `{"running":false,"abort":false}`（无 `last`） |
+| `modsync wait` | 立即返回 `{"download":null}` |
+| `modsync cancel` | 返回 `{"cancelling":true}`，不影响其他进程的下载 |
+| `modsync note` | `{"note":null}` |
+
+`room create`、`room join` 建立的会话同样只属于当前进程。进程退出后，该会话不可被其他进程查询或控制；结束会话的方式是向该进程发送 SIGINT/Ctrl+C。
 
 ## 环境变量
 
-| 变量 | 用途 |
+| 变量 | 作用 |
 |---|---|
-| `VOXLINK_HOME` | 覆盖数据目录（默认见下）。设置、工单、日志、ModSync 文件都在这里 |
-| `VOXLINK_CLIENT_TYPE` | 日志上报里的客户端类型。CLI 没设就填 `cli`；启动器在拉起 CLI 前设成自己的名字 |
-| `VOXLINK_MODS_DIR` | 没有配置实例时，ModSync 使用的 mods 目录 |
-| `VOXLINK_EXT_ROOT` | ModSync 扫描/发现实例用的外部存储根目录 |
+| `VOXLINK_HOME` | 覆盖数据目录。设置、工单、日志、ModSync 文件保存在此目录 |
+| `VOXLINK_CLIENT_TYPE` | 日志上报中的客户端类型，未设置时 CLI 设为 `cli` |
+| `VOXLINK_MODS_DIR` | 未配置实例时 ModSync 使用的 mods 目录 |
+| `VOXLINK_EXT_ROOT` | ModSync 发现实例时使用的外部存储根目录 |
 
-`VOXLINK_HOME` 默认值：Windows 是 `%APPDATA%\VoxLinkApp`，macOS 是 `~/Library/Application Support/VoxLinkApp`，Linux 是 `~/.config/VoxLinkApp`；取不到配置目录时退到 `~/VoxLinkApp`，再退到 `.`。
+`VOXLINK_HOME` 默认值：`%APPDATA%\VoxLinkApp`（Windows）、`~/Library/Application Support/VoxLinkApp`（macOS）、`~/.config/VoxLinkApp`（Linux）；无配置目录时使用 `~/VoxLinkApp`，再退到 `.`。
 
-## 已知缺陷和兼容备注
+## 兼容性说明
 
-`describe --json` 里有 `knownDefects` 数组，目前包括：
+`describe --json` 的 `knownDefects` 列出以下已知行为：
 
-- `modsync settings save` 不可达：命令匹配只比较前两个词，`modsync settings` 先命中，`save` 被当成多余位置参数（退出码 2）。读设置请用 `modsync settings`。
-- `modsync settings save` 的 `--json` 和全局 `--json` 重名。
-- `describe` 和 `--version` 忽略后面的多余参数。
+- `modsync settings save` 无法调用：命令匹配到 `modsync settings` 后，`save` 被视为多余位置参数（退出码 2）。读取设置使用 `modsync settings`。
+- `describe` 和 `--version` 忽略其后的多余参数。
 
-不要依赖没在文档里的命令（`ui serve` 会出现在 `describe` 里，但它是移动壳内部用的本地服务，不属于启动器接入面）。忽略不认识的 JSON 字段和事件名；新增字段/事件不一定提升协议号，现有行为被破坏时才提升 `protocolVersion`。
+未知的 JSON 字段和事件名会被忽略。新增字段或事件不改变 `protocolVersion`；现有行为发生不兼容变化时才会提升。

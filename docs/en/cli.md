@@ -1,33 +1,28 @@
 # CLI basics
 
-## Process model
+## Command syntax
 
-Each CLI invocation runs exactly one command and prints one result envelope. The process starts with a fresh, empty in-memory state. Anything that belongs to a session or an in-flight download lives only in the process that started it.
+```
+VoxLink-CLI-<os>-<arch> <command> [options]
+```
 
-Consequences you must design around:
+The first two words select the command (`room create`, `lobby list`, ...). Flags accept `--name value`, `--name=value` and `-name value`. Unknown flags and extra positional arguments produce a usage error (exit 2).
 
-- `room create` / `room join` must run with `--events ndjson --timeout 0` and stay alive. When that process exits, the room and tunnel are gone.
-- `room status`, `room leave`, `modsync state`, `modsync wait`, `modsync cancel` and `modsync note` only operate on the current process. In a separate process they see an empty session: `room status` returns `{"state":"idle","room":null}` and `room leave` returns `{"left":false}`. They cannot query or stop the long-running session child.
-- To leave, stop the session child gracefully with SIGINT/Ctrl+C. It calls `/room/leave` and emits `session:state` `idle` before exiting. `taskkill`/SIGKILL does not allow cleanup; the server removes the room after the heartbeat TTL (~5 minutes).
-- The long-running child's stdout is the only stream of session events. Nothing replays events. Start reading stdout immediately when the process starts; if the stream is lost, stop the child and start a new room join/create.
-- Persistent state is shared through files: settings (`settings.json`), local ticket list (`tickets.json`), logs (`logs/`), ModSync settings. One-shot commands are fine for these.
-- `--events ndjson` makes **any** command stay alive after printing its result, waiting for SIGINT or `--timeout`. Only use it for `room create`, `room join`, or `modsync download` when you want progress events (then stop the process after you handled the result).
+Boolean flags use `--flag=true` or `--flag=false` (also `1/0/t/f/TRUE/FALSE/True/False`). A bare `--flag` means `true` and does not consume the next token; `--relay-enabled false` treats `false` as an extra positional argument, while `--relay-enabled=false` sets the value.
+
+Global flags can appear anywhere after the command words.
 
 ## Global flags
 
-| Flag | Value | Notes |
+| Flag | Value | Description |
 |---|---|---|
-| `--events` | `none` \| `ndjson` | `ndjson` streams events and keeps the process alive until signal/timeout |
-| `--timeout` | duration | `90s`, `5m`, `500ms`, `1h`; `0` or missing means no limit. Plain numbers are seconds. Fractional values are allowed. |
-| `--json` | JSON object string | Base command payload. Explicit flags override fields with the same name. Must be a JSON object. |
+| `--events` | `none` \| `ndjson` | `ndjson` writes events to stdout and keeps the process alive |
+| `--timeout` | duration | `90s`, `5m`, `500ms`, `1h`; `0` or omitted means no limit. Plain numbers are seconds; fractions are allowed |
+| `--json` | JSON object | Base parameter payload. Explicit flags override fields with the same name. Must be a JSON object |
 
-Flag syntax: `--name value`, `--name=value`, `-name value`. Unknown flags and extra positional arguments are usage errors (exit 2). Booleans: `--flag=true` / `--flag=false` (also accepts `1/0/t/f/TRUE/FALSE/True/False`); a bare `--flag` means true and does **not** consume the next token, so `--relay-enabled false` is rejected as a stray positional argument — write `--relay-enabled=false`.
+## Version and command description
 
-Global flags may appear anywhere after the command words. The first two tokens select the command (`room create`, `lobby list`, ...). Commands that take a single string can also receive it via `--json` or the matching flag.
-
-## Version and contract
-
-`--version` / `version` prints an envelope whose `data` has exactly:
+`--version` / `version` prints a result envelope whose `data` contains:
 
 ```json
 {
@@ -40,9 +35,9 @@ Global flags may appear anywhere after the command words. The first two tokens s
 }
 ```
 
-`os` and `arch` use Go names (`windows`, `linux`, `darwin`; `amd64`, `arm64`, `386`, `arm`). `capabilities` is the base list; ModSync runs may append `modSyncV1`.
+`os` and `arch` use conventional platform names (`windows`, `linux`, `darwin`; `amd64`, `arm64`, `386`, `arm`). `capabilities` is the base capability list; `modSyncV1` is appended when ModSync is active.
 
-`describe --json` prints the full machine-readable contract:
+`describe --json` prints the complete machine-readable description:
 
 ```json
 {
@@ -76,62 +71,74 @@ Global flags may appear anywhere after the command words. The first two tokens s
 }
 ```
 
-`params[].kind` is `string`, `int`, `bool` or `strings` (comma-separated CLI value, JSON array on the wire). `field` is the JSON key used in `--json` payloads. `default` is `null` when omitted.
+`params[].kind` is `string`, `int`, `bool` or `strings` (comma-separated on the command line, JSON array on the wire). `field` is the matching `--json` field name. `default` is `null` when no default exists.
 
-`describe --json`'s `events` array lists only four legacy events (`session:state`, `conn:state`, `signal`, `net:log`). The full event set is in [Events](events.md).
+`describe --json`'s `events` array contains only `session:state`, `conn:state`, `signal` and `net:log`. The CLI emits additional events; see [Events](events.md).
 
-`--help`, `-h`, `help` and running with no arguments print human-readable usage text (plain text, not JSON). Do not parse it.
+`--help`, `-h`, `help` and running with no arguments print plain-text help, not JSON.
 
 ## Output format
 
-stdout contains JSON lines only. A successful or failed command prints one envelope:
+stdout contains JSON lines only. Result envelopes:
 
 ```json
 {"ok":true,"data":{...}}
 {"ok":false,"code":"ROOM_NOT_FOUND","error":"ROOM_NOT_FOUND","message":"找不到房间"}
 ```
 
-Rules:
-
-- Keys are sorted alphabetically and strings use Go-style HTML escaping (`<`, `>`, `&` become `\u003c`, `\u003e`, `\u0026`), but it is standard JSON; any JSON parser decodes it normally.
-- Events and the result envelope can interleave when `--events ndjson` is on. Branch on `ok` (result) vs `event` (event).
-- Never assume the result is the first or last line.
-- stderr may carry diagnostics; read and drain it (or merge it) so the pipe never blocks, but do not parse it.
-- Keep reading stdout until EOF. If the parent stops reading, the pipe fills and the engine blocks.
+- Object keys are emitted in alphabetical order. In strings, `<`, `>`, `&` are escaped as `\u003c`, `\u003e`, `\u0026`. The output is standard JSON.
+- With `--events ndjson`, event lines and result envelopes interleave. Result envelopes contain `ok`; event lines contain `event`.
+- The result envelope is not necessarily the first or last line.
+- stderr can contain diagnostic text that is not JSON. stdout and stderr both need to be read continuously so pipes do not fill and block the process.
 
 ## Exit codes
 
 | Exit code | Meaning |
 |---|---|
 | `0` | Result envelope has `ok:true` |
-| `1` | Command ran and returned `ok:false` (local business error or server error) |
-| `2` | Usage error: unknown command, unknown flag, missing/invalid value, bad `--json`, invalid timeout, bad int/bool |
+| `1` | Command returned `ok:false` (local business error or server error) |
+| `2` | Usage error: unknown command or flag, missing or invalid value, invalid `--json`, invalid `--timeout`, bad integer/boolean format |
 
-Argument parsing failures also print a JSON envelope: `code` is `USAGE` (flag/command/timeout errors) or `INVALID_PARAMS` (bad `--json` payload). Always read the envelope as well as the exit code.
+Argument parsing failures also print a JSON envelope: `code` is `USAGE` for command, flag or timeout errors, and `INVALID_PARAMS` for an invalid `--json` payload.
 
-## Timeouts and shutdown
+## Timeouts and signals
 
-- Without `--events ndjson`, the command runs and exits on its own (subject to its own internal network timeouts).
-- With `--events ndjson`, after the result envelope is printed the process stays alive until SIGINT/SIGTERM or `--timeout` expires. On signal or timeout it closes the session (`/room/leave` for an active room), flushes the exit log sample, and exits with the result envelope's exit code.
-- `room create` and `room join` typically return quickly and then stream events. `modsync download` and `room join --modsync apply` may block until the download finishes or times out; progress events are printed while they run if `--events ndjson` is set.
+- Without `--events ndjson`: the process exits when the command finishes.
+- With `--events ndjson`: after the result envelope, the process keeps running until SIGINT/SIGTERM or `--timeout`. On exit, an active room session sends `/room/leave`, the exit log is written, and the process exits with the exit code of the result envelope.
+- `room create` and `room join` return their result and then emit events. `modsync download` and `room join --modsync apply` block until the download finishes or times out; with `--events ndjson`, progress events are emitted while running.
+
+## Process-local state
+
+The following state exists only in the current process. The same commands in another process observe empty state:
+
+| Command | Result in another process |
+|---|---|
+| `room status` | `{"state":"idle","room":null}` |
+| `room leave` | `{"left":false}` |
+| `room update` | `NO_SESSION` |
+| `modsync state` | `{"running":false,"abort":false}` (no `last`) |
+| `modsync wait` | returns `{"download":null}` immediately |
+| `modsync cancel` | returns `{"cancelling":true}`; does not affect another process's download |
+| `modsync note` | `{"note":null}` |
+
+A session created by `room create` or `room join` also belongs only to that process. After the process exits, no other process can query or control the session. A session ends when its process receives SIGINT/Ctrl+C.
 
 ## Environment variables
 
-| Variable | Used for |
+| Variable | Purpose |
 |---|---|
-| `VOXLINK_HOME` | Overrides the data directory (defaults below). Settings, tickets, logs, ModSync files live here. |
-| `VOXLINK_CLIENT_TYPE` | Client type sent with log uploads. The CLI sets it to `cli` if unset. Set it to your launcher name before spawning the CLI. |
-| `VOXLINK_MODS_DIR` | Overrides the Mods directory used by ModSync when no configured instance exists. |
-| `VOXLINK_EXT_ROOT` | External-storage root used by ModSync instance discovery/scanning. |
+| `VOXLINK_HOME` | Overrides the data directory for settings, tickets, logs and ModSync files |
+| `VOXLINK_CLIENT_TYPE` | Client type sent with log uploads; defaults to `cli` |
+| `VOXLINK_MODS_DIR` | Mods directory used by ModSync when no instance is configured |
+| `VOXLINK_EXT_ROOT` | External-storage root used by ModSync instance discovery |
 
-Default `VOXLINK_HOME`: `%APPDATA%\VoxLinkApp` on Windows, `~/Library/Application Support/VoxLinkApp` on macOS, `~/.config/VoxLinkApp` on Linux; falls back to `~/VoxLinkApp`, then `.`.
+`VOXLINK_HOME` defaults: `%APPDATA%\VoxLinkApp` (Windows), `~/Library/Application Support/VoxLinkApp` (macOS), `~/.config/VoxLinkApp` (Linux); falls back to `~/VoxLinkApp`, then `.`.
 
-## Known defects and compatibility notes
+## Compatibility notes
 
-`describe --json` has a `knownDefects` array. Currently:
+`describe --json`'s `knownDefects` array lists these known behaviours:
 
-- `modsync settings save` is unreachable: the two-word command lookup matches `modsync settings` first and rejects `save` as an extra positional argument (exit 2). Use `modsync settings` to read settings.
-- `modsync settings save` also has a `--json` flag collision with the global `--json`.
-- `describe` and `--version` ignore any extra arguments.
+- `modsync settings save` cannot be invoked: command lookup matches `modsync settings` and treats `save` as an extra positional argument (exit 2). Settings are read with `modsync settings`.
+- `describe` and `--version` ignore extra arguments.
 
-Do not rely on undocumented commands (`ui serve` appears in `describe` but is an internal mobile-shell server, not part of launcher integration). Ignore unknown JSON fields and unknown event names; new ones may be added without a protocol bump, while `protocolVersion` changes when existing behaviour breaks.
+Unknown JSON fields and event names are ignored. New fields and events do not change `protocolVersion`; it is raised only for incompatible changes to existing behaviour.

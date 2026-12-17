@@ -1,71 +1,68 @@
 # Events
 
-With `--events ndjson`, the CLI keeps running and prints events on stdout, one JSON object per line. Each event has `event`, `ts` (Unix milliseconds), and its payload fields flattened at the top level. Event lines and the command result envelope can interleave; branch on whether the line has `ok` or `event`.
+With `--events ndjson`, the CLI writes events to stdout continuously, one JSON object per line. Each event contains `event`, `ts` (Unix milliseconds), and its payload fields at the top level. Event lines interleave with the command result envelope.
 
 ```json
 {"event":"conn:state","address":"127.0.0.1:51234","detail":"","phase":"direct","status":"success","ts":1730000000000}
 ```
 
-Event delivery is a live broadcast: buffer 1024, no replay, no sequence numbers. If you start reading late, you miss earlier events. Start reading stdout as soon as the child starts. If your UI loses the stream, stop the child and start the room again. Ignore unknown event names and unknown fields.
+Events are written once when they occur. There is no replay and no sequence number. The event stream starts when the child process starts and ends when it exits. Unknown event names and unknown fields can be ignored.
 
 ## Event list
 
-| Event | Payload fields | When / meaning |
+| Event | Payload fields | Meaning |
 |---|---|---|
-| `session:state` | `state`: `"idle"` \| `"hosting"` \| `"in_room"`; `room`: Room object (absent on `idle`) | Emitted when a room is created, joined, or left, and when name moderation updates the room. On `hosting`/`in_room` the full Room object is included |
-| `conn:state` | `phase`: `"p2p"` \| `"direct"` \| `"prelay"` \| `"turn"` \| `"fed"` \| `""`; `status`: `"trying"` \| `"success"` \| `"failed"` \| `"idle"`; `address`: string; `detail`: string; `nat`?: object; `progress`?: object | Connection progress. When `status` is `"success"`, `address` is the local address to give the game (e.g. `127.0.0.1:51234`). `nat` is optional display metadata (localized label keys); `progress` is optional attempt metadata (`stage`, `round`, `tried`, ...) for showing "still trying" |
-| `net:log` | `level`: `"info"` \| `"warn"` \| `"error"` (treat as open string); `msg`: string | Human diagnostics: STUN/NAT results, join retries and rate limits, transport events, name-moderation notices. Useful for logs and user-facing status hints; do not use it as a state machine |
-| `signal` | `type`: string; `from`: string; `data`: any; `timestamp`: number | Raw signaling message. Informational; drive UI from `session:state`/`conn:state` |
-| `room:notice` | `key`: string; `status`?: string; `args`?: string[] | Room name moderation notice (one per notice). Display key/args as a localized notification |
-| `modsync:progress` | `overallPct`, `done`, `total`, `current`, `remaining`, `etaSec`, `bytesDone`, `bytesTotal`, `index` | ModSync download progress. `overallPct` 0–100; `done`/`total` completed/total files; `current` current file title; `etaSec` −1 when unknown |
-| `modsync:download` | `outcome`: `"done"` \| `"failed"` \| `"cancelled"`; `downloaded`: int; `restart`?: bool; `restartKeys`?: object[]; `note`?: `{key,args?}`; `hint`?: `{key}` | ModSync download final result; also returned inside command results |
-| `modsync:resolve` | `resolving`: bool; `resolved`?: int | Background ModSync resolution (resolving missing/incompatible mods) started or finished |
-| `modsync:resolved` | `bucket`: string (`"downloadable"`, `"incompatible"`, ...); `original`: ModSyncEntry; `resolved`: ModSyncEntry | One mod was re-resolved in the background; update that entry's partition in your UI |
+| `session:state` | `state`: `"idle"` \| `"hosting"` \| `"in_room"`; `room`: Room object (absent for `idle`) | Emitted on room create, join, leave, and name moderation updates. `hosting`/`in_room` include the full Room object |
+| `conn:state` | `phase`: `"p2p"` \| `"direct"` \| `"prelay"` \| `"turn"` \| `"fed"` \| `""`; `status`: `"trying"` \| `"success"` \| `"failed"` \| `"idle"`; `address`: string; `detail`: string; `nat`?: object; `progress`?: object | Connection progress. When `status` is `"success"`, `address` is the local tunnel address (e.g. `127.0.0.1:51234`). `nat` is optional display data with localization label keys; `progress` is optional attempt data with fields such as `stage`, `round`, `tried` |
+| `net:log` | `level`: `"info"` \| `"warn"` \| `"error"` (treat as an open string); `msg`: string | Diagnostic log: STUN/NAT results, join retries and rate limits, transport events, name moderation notices |
+| `signal` | `type`: string; `from`: string; `data`: any; `timestamp`: number | Raw signaling message |
+| `room:notice` | `key`: string; `status`?: string; `args`?: string[] | Room name moderation notice; `key`/`args` are a localization key and arguments |
+| `modsync:progress` | `overallPct`, `done`, `total`, `current`, `remaining`, `etaSec`, `bytesDone`, `bytesTotal`, `index` | ModSync download progress. `overallPct` is 0–100; `done`/`total` are completed/total files; `current` is the current file title; `etaSec` is −1 when unknown |
+| `modsync:download` | `outcome`: `"done"` \| `"failed"` \| `"cancelled"`; `downloaded`: int; `restart`?: bool; `restartKeys`?: object[]; `note`?: `{key,args?}`; `hint`?: `{key}` | ModSync final download result; also present in command results |
+| `modsync:resolve` | `resolving`: bool; `resolved`?: int | Background resolution of missing or incompatible mods started or finished |
+| `modsync:resolved` | `bucket`: string (`"downloadable"`, `"incompatible"`, ...); `original`: ModSyncEntry; `resolved`: ModSyncEntry | One mod was re-classified; `original` is the original entry, `resolved` the new entry |
 | `log:uploaded` | `role`: `"host"` \| `"joiner"` | Connection log upload finished for this session |
-| `update:ready` | `version`: string | Update downloaded and ready to install (not produced by normal CLI session flows) |
-| `update:failed` | `error`: string | Update download failed (not produced by normal CLI session flows) |
 
-`describe --json`'s `events` array only lists four legacy events (`session:state`, `conn:state`, `signal`, `net:log`) with older field hints; the CLI forwards every event above. The `modsync:*` and `room:notice` events are the authoritative shapes listed here.
+`describe --json`'s `events` array lists only `session:state`, `conn:state`, `signal` and `net:log`. The table above lists all events emitted by the CLI.
 
-## Connection flow and ordering
+## Event order
 
 ### Hosting
 
 1. `room create` result envelope: `{"ok":true,"data":{"code":"ABC234",...}}`
-2. `session:state` with `state:"hosting"` and the full Room object.
-3. `conn:state` events as the tunnel starts and when peers connect. Host tunnel readiness is `status:"success"`.
+2. `session:state`: `state:"hosting"` with the Room object.
+3. `conn:state` events during tunnel setup; host tunnel readiness is `status:"success"`.
 
 ### Joining
 
-A guest with `--events ndjson` typically sees:
+After joining, the process emits `session:state` and `conn:state`, for example:
 
 ```json
-{"event":"session:state","room":{"code":"ABC234","isHost":false,...},"state":"in_room","ts":1730000000000}
+{"event":"session:state","room":{"code":"ABC234","isHost":false},"state":"in_room","ts":1730000000000}
 {"event":"conn:state","address":"","detail":"","phase":"p2p","status":"trying","ts":1730000000100}
 {"event":"net:log","level":"info","msg":"stun_probe_done nat=symmetric","ts":1730000000200}
 {"event":"conn:state","address":"127.0.0.1:51234","detail":"","phase":"direct","status":"success","ts":1730000001200}
 ```
 
-- If direct punching fails, `phase` moves to `prelay` or `turn` and then `status:"success"` with an `address`.
-- While a fallback is active, background punching may succeed and emit another `conn:state` with `phase:"direct"`, `status:"success"` and a new `address`. Always replace the displayed address with the newest `success` address.
-- `status:"failed"` with a `detail` means the current attempt failed; more attempts may follow. Show `detail` as a status hint and keep reading.
-- Happy Link rooms use `phase:"fed"`. Same rule: wait for `status:"success"` and use `address`.
+- If direct punching fails, `phase` changes to `prelay` or `turn` and a later event reports `status:"success"` with an `address`.
+- If background direct punching succeeds while a relay is active, another event reports `phase:"direct"`, `status:"success"` with a new `address`. The `address` in the latest `success` event is the current address.
+- `status:"failed"` includes a `detail` reason; further retry events may follow.
+- Happy Link rooms use `phase:"fed"`; readiness is still `status:"success"`.
 
 ### Leaving
 
-- Stop the session child with SIGINT/Ctrl+C. Before exiting it sends `/room/leave` and emits `session:state` `{"state":"idle"}` (no `room`).
-- A hard-killed process emits nothing; the room remains on the server until the heartbeat TTL (~5 minutes).
+- On SIGINT/Ctrl+C, the process calls `/room/leave` and emits `session:state` `{"state":"idle"}` (without `room`).
+- A process that is killed does not emit this event; the room is removed after the server heartbeat TTL (about 5 minutes).
 
-### ModSync during join/download
+### ModSync
 
-- `room join --modsync apply` or `modsync download --events ndjson` can emit `modsync:progress` repeatedly, then `modsync:download` with the final outcome, before the command result envelope.
-- `modsync:resolve` / `modsync:resolved` may arrive asynchronously after a `gate` response that has `incompatible`/`notfound` entries, even after the command result line. Update the affected rows by matching `original` to the entry you showed (`projectId`, or `fileName` when `projectId` is empty).
-- A `done` download usually has `restart:true`: tell the user to restart the game before joining or before the mods take effect.
+- During `room join --modsync apply` or `modsync download --events ndjson`, `modsync:progress` events are emitted, followed by `modsync:download` with the final outcome, then the command result envelope.
+- When a `gate` result contains `incompatible` or `notfound`, `modsync:resolve` and `modsync:resolved` events may arrive after the result envelope. `modsync:resolved.original` matches the original entry in the `gate` result by `projectId` (or `fileName` when `projectId` is empty).
+- A `done` outcome usually includes `restart:true`, meaning Minecraft must be restarted for the mods to take effect.
 
-## Rules for consuming events
+## Notes
 
-- Parse every stdout line as JSON and dispatch on `ok` vs `event`. Ignore lines you do not understand.
-- Events are not replayed and there is no cross-process snapshot command. A new CLI process starts `idle` and knows nothing about the running session. Keep one reader attached to the session child for its whole lifetime.
-- There are no event sequence numbers. `ts` is wall-clock milliseconds and only an ordering hint; when a final state matters, trust the latest `session:state`/`conn:state` you received.
-- If two events arrive with the same or out-of-order `ts`, apply them in arrival order.
-- `--events ndjson` also keeps one-shot commands alive after their result. For those, stop the child once you have handled the result envelope.
+- Parse stdout line by line: lines with `ok` are result envelopes, lines with `event` are events.
+- Events are not replayed, and no CLI command can query another process's session state. A newly started CLI process is `idle` and has no knowledge of existing sessions; only the process that owns the session emits its events.
+- Events have no sequence number. `ts` is wall-clock milliseconds; the latest received `session:state` / `conn:state` is the current state. If two events have the same or out-of-order `ts`, apply them in arrival order.
+- `--events ndjson` also applies to one-shot commands: the process stays alive after the result envelope until SIGINT or `--timeout`.
