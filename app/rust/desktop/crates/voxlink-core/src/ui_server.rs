@@ -653,7 +653,7 @@ fn sanitize_file_name(name: &str) -> String {
 ///
 /// 语义：只有 `autoUpdate` 开着、且上一轮不是"本版本不再提醒"时才真正请求；
 /// 否则直接返回 `prompt:false`，不打扰玩家也不消耗一次网络往返。
-async fn auto_update_on_boot(state: &Arc<ServiceState>) -> Envelope {
+pub async fn auto_update_on_boot(state: &Arc<ServiceState>) -> Envelope {
     let settings = crate::settings::AppSettings::load(crate::settings::default_settings_path());
     if !settings.auto_update() {
         return Envelope::ok(json!({"prompt": false, "version": crate::APP_VERSION}));
@@ -679,17 +679,17 @@ async fn auto_update_on_boot(state: &Arc<ServiceState>) -> Envelope {
     }))
 }
 
-/// 记住玩家的更新选择（移植 Tauri `RememberUpdateChoice`）。
-/// body 形如 `{"choice":"later","version":"1.0.4"}` 或 `["later","1.0.4"]`。
+/// 记住玩家的更新选择（移植 Go `App.RememberUpdateChoice`）。
+/// body 形如 `{"choice":"later","version":"1.0.4"}`、`["later","1.0.4"]` 或单独的 `"later"`。
 fn remember_update_choice(body: &str) -> Envelope {
     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let (choice, version) = if let Some(items) = parsed.as_array() {
-        (
+    let (choice, version) = match &parsed {
+        Value::Array(items) => (
             items.first().and_then(Value::as_str).unwrap_or_default(),
             items.get(1).and_then(Value::as_str).unwrap_or_default(),
-        )
-    } else {
-        (
+        ),
+        Value::String(choice) => (choice.as_str(), ""),
+        _ => (
             parsed
                 .get("choice")
                 .and_then(Value::as_str)
@@ -698,16 +698,16 @@ fn remember_update_choice(body: &str) -> Envelope {
                 .get("version")
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
-        )
+        ),
     };
-    if choice != "later" || version.is_empty() {
-        return Envelope::error(crate::ErrorCode::InvalidParams, "更新提醒参数无效");
-    }
+    // 对齐 Go update.go：later=下次启动再提醒；skip=skip:<version> 该版本不再提醒。
+    let value = match choice {
+        "later" => "later".to_owned(),
+        "skip" => format!("skip:{}", version.trim()),
+        _ => return Envelope::error(crate::ErrorCode::InvalidParams, "更新提醒参数无效"),
+    };
     let mut patch = serde_json::Map::new();
-    patch.insert(
-        "updatePromptAt".to_owned(),
-        Value::String(format!("skip:{version}")),
-    );
+    patch.insert("updatePromptAt".to_owned(), Value::String(value));
     match save_settings_patch(&Value::Object(patch)) {
         Ok(()) => Envelope::ok(settings_value()),
         Err(error) => error.into_envelope(),

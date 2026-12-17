@@ -108,6 +108,12 @@ impl AppSettings {
                 *target = Some(value);
             }
         }
+        if let Some(value) = patch
+            .get("updatePromptAt")
+            .and_then(serde_json::Value::as_str)
+        {
+            self.update_prompt_at = value.trim().to_owned();
+        }
         self.server_url = crate::DEFAULT_SERVER_URL.to_owned();
         Ok(())
     }
@@ -341,6 +347,21 @@ mod tests {
         assert_eq!(settings.client_tag, "星光启动器");
         assert!(!settings.relay_enabled());
         assert_eq!(settings.server_url, crate::DEFAULT_SERVER_URL);
+    }
+
+    #[test]
+    fn patch_persists_update_prompt_choice() {
+        let mut settings = AppSettings::default();
+        settings
+            .apply_patch(&serde_json::json!({"updatePromptAt": "later"}), |_| true)
+            .unwrap();
+        assert_eq!(settings.update_prompt_at, "later");
+        settings
+            .apply_patch(&serde_json::json!({"updatePromptAt": "skip:1.0.4"}), |_| {
+                true
+            })
+            .unwrap();
+        assert_eq!(settings.update_prompt_at, "skip:1.0.4");
     }
 
     #[test]

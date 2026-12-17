@@ -56,7 +56,11 @@
   }
 
   async function callMethod(name, args) {
-    var body = args.length ? String(args[0]) : "{}";
+    // 多参数调用（如 RememberUpdateChoice("later", version)）整组序列化传过去，
+    // 只发 args[0] 会把后面的参数丢掉（后端按 [choice, version] 数组解析）。
+    var body = args.length > 1
+      ? JSON.stringify(Array.prototype.slice.call(args))
+      : (args.length ? String(args[0]) : "{}");
     try {
       var res = await fetch(apiURL(name), {
         method: "POST",

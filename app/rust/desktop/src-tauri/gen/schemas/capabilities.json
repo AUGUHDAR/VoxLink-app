@@ -1,1 +1,1 @@
-{}
+{"default":{"identifier":"default","description":"主窗口能力集：tauri-shim 的事件桥（event.listen）依赖 core:event 权限","local":true,"windows":["main"],"permissions":["core:default"]}}

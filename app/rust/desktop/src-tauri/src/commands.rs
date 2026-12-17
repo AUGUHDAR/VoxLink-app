@@ -67,9 +67,15 @@ async fn dispatch(app: &tauri::AppHandle, method: &str, args: Vec<Value>) -> Env
         }
         "GetCategories" => app.state::<BusinessState>().lobby.get_categories().await,
         "ListRooms" => {
+            // 前端 VL.api("ListRooms", JSON.stringify({...})) 传的是 JSON 字符串，
+            // 这里必须与移动端 ui_server 一样先拆包；原样丢给 serde 会得到
+            // "invalid type: string ... expected struct ListRoomsQuery" → 大厅列表永不加载。
+            let Some(query) = parse_json_argument(&supplied) else {
+                return invalid_args("ListRooms 参数不是合法 JSON");
+            };
             app.state::<BusinessState>()
                 .lobby
-                .list_rooms_value(supplied)
+                .list_rooms_value(query)
                 .await
         }
         "RoomInfo" => {
@@ -124,18 +130,23 @@ async fn dispatch(app: &tauri::AppHandle, method: &str, args: Vec<Value>) -> Env
         "RememberUpdateChoice" => {
             let choice = args.get(0).and_then(Value::as_str).unwrap_or_default();
             let version = args.get(1).and_then(Value::as_str).unwrap_or_default();
-            if choice != "later" || version.is_empty() {
-                return invalid_args("更新提醒参数无效");
-            }
+            // 对齐 Go update.go RememberUpdateChoice：
+            //   later → 下次启动再提醒（auto_update_on_boot 会照常弹）
+            //   skip  → skip:<version>，该版本不再提醒
+            let value = match choice {
+                "later" => "later".to_owned(),
+                "skip" => format!("skip:{}", version.trim()),
+                _ => return invalid_args("更新提醒参数无效"),
+            };
             let mut patch = serde_json::Map::new();
-            patch.insert(
-                "updatePromptAt".to_owned(),
-                Value::String(version.to_owned()),
-            );
+            patch.insert("updatePromptAt".to_owned(), Value::String(value));
             match app.state::<BackendState>().save(&Value::Object(patch)) {
                 Ok(data) => Envelope::ok(data),
                 Err(error) => error.into_envelope(),
             }
+        }
+        "AutoUpdateOnBoot" => {
+            voxlink_core::ui_server::auto_update_on_boot(&app.state::<BusinessState>().0).await
         }
         "CheckUpdate" => Envelope::ok(app.state::<BusinessState>().updates.check_update().await),
         "GetModSyncSettings" => {

@@ -115,12 +115,40 @@ impl Default for ListRoomsQuery {
 }
 
 impl ListRoomsQuery {
+    /// 对齐 Go `App.ListRooms(queryJSON string)` 的 parseParams：
+    /// 参数既可能是已解析的 JSON 对象，也可能是前端/桥接层原样传下来的 JSON 字符串。
+    /// 桌面 Tauri 桥（`bridge_call`）传的就是字符串——只按对象反序列化会把整段 JSON
+    /// 文本当成结构体，直接报 INVALID_PARAMS（大厅列表永远加载不出来）。
     pub fn from_value(value: &Value) -> Result<Self, APIError> {
+        let parsed;
+        let value = match value {
+            Value::Null => return Ok(Self::default()),
+            Value::String(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return Ok(Self::default());
+                }
+                parsed = serde_json::from_str::<Value>(trimmed).map_err(|error| {
+                    APIError::new("INVALID_PARAMS", format!("参数解析失败: {error}"))
+                })?;
+                &parsed
+            }
+            other => other,
+        };
         if value.is_null() {
             return Ok(Self::default());
         }
-        let mut query: Self = serde_json::from_value(value.clone())
-            .map_err(|error| APIError::new("INVALID_PARAMS", format!("参数解析失败: {error}")))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| APIError::new("INVALID_PARAMS", "参数解析失败: 参数必须是 JSON 对象"))?;
+        let mut query = Self {
+            page: int_field(object, "page")?,
+            size: int_field(object, "size")?,
+            category: string_field(object, "category")?,
+            loader: string_field(object, "loader")?,
+            source: string_field(object, "source")?,
+            search: string_field(object, "search")?,
+        };
         if query.page <= 0 {
             query.page = 1;
         }
@@ -145,6 +173,34 @@ impl ListRoomsQuery {
             query.set("source", &self.source);
         }
         query
+    }
+}
+
+/// null / 缺省等价于 Go `json.Unmarshal` 的零值，显式 null 不应当成类型错误。
+fn string_field(object: &ObjectMap, key: &str) -> Result<String, APIError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(value)) => Ok(value.clone()),
+        Some(other) => Err(APIError::new(
+            "INVALID_PARAMS",
+            format!("参数解析失败: 字段 {key} 应为字符串，收到 {other}"),
+        )),
+    }
+}
+
+fn int_field(object: &ObjectMap, key: &str) -> Result<i64, APIError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(0),
+        Some(value) if value.is_i64() || value.is_u64() => value.as_i64().ok_or_else(|| {
+            APIError::new(
+                "INVALID_PARAMS",
+                format!("参数解析失败: 字段 {key} 超出整数范围"),
+            )
+        }),
+        Some(other) => Err(APIError::new(
+            "INVALID_PARAMS",
+            format!("参数解析失败: 字段 {key} 应为整数，收到 {other}"),
+        )),
     }
 }
 
@@ -322,6 +378,56 @@ mod tests {
             };
             assert_eq!(query.wire_query().get("source"), Some(source));
         }
+    }
+
+    #[test]
+    fn list_query_accepts_json_string_from_desktop_bridge() {
+        // 桌面 Tauri 桥把前端 `JSON.stringify({...})` 原样作为字符串传进来，
+        // 必须与对象形态解析出完全相同的查询。
+        let from_string = ListRoomsQuery::from_value(&json!(
+            r#"{"page":2,"size":12,"category":"生存","loader":"fabric","source":"","search":""}"#
+        ))
+        .unwrap();
+        let from_object = ListRoomsQuery::from_value(&json!({
+            "page": 2,
+            "size": 12,
+            "category": "生存",
+            "loader": "fabric",
+            "source": "",
+            "search": ""
+        }))
+        .unwrap();
+        assert_eq!(from_string.page, 2);
+        assert_eq!(from_string.size, 12);
+        assert_eq!(from_string.category, "生存");
+        assert_eq!(from_string.loader, "fabric");
+        assert_eq!(
+            from_string.wire_query().get("page"),
+            from_object.wire_query().get("page")
+        );
+    }
+
+    #[test]
+    fn list_query_tolerates_null_and_missing_fields() {
+        let query = ListRoomsQuery::from_value(&json!({
+            "page": null,
+            "size": null,
+            "category": null,
+            "loader": null,
+            "source": null,
+            "search": null
+        }))
+        .unwrap();
+        assert_eq!(query.page, 1);
+        assert_eq!(query.size, 20);
+        assert!(query.category.is_empty());
+        assert!(ListRoomsQuery::from_value(&json!("")).unwrap().page == 1);
+        assert_eq!(
+            ListRoomsQuery::from_value(&json!("not json"))
+                .unwrap_err()
+                .code,
+            "INVALID_PARAMS"
+        );
     }
 
     #[test]
