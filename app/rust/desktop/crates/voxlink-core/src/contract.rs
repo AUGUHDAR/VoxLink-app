@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -170,19 +169,6 @@ impl Envelope {
 
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok { .. })
-    }
-}
-
-pub fn parse_object_payload(payload: &str) -> Result<BTreeMap<String, Value>, CoreError> {
-    if payload.trim().is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let value: Value = serde_json::from_str(payload)?;
-    match value {
-        Value::Object(map) => Ok(map.into_iter().collect()),
-        _ => Err(CoreError::Json {
-            message: "参数必须是 JSON 对象".to_owned(),
-        }),
     }
 }
 

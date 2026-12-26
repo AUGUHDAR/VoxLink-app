@@ -20,12 +20,14 @@ use super::turn::DEFAULT_LIFETIME;
 use super::turn_client::{
     std_turn_fetch_cred, turn_allocate, turn_bind_with_retry, turn_fetch_node_list,
     turn_probe_nodes, turn_release, turn_remember_good_node, TurnAllocation, TurnNodeInfo,
-    TurnPathCodec, TurnSession, TURN_BIND_OK, TURN_BIND_ROLE_CONFLICT, TURN_BIND_SERVER_BUSY,
-    TURN_KEEPALIVE_INTERVAL, TURN_ROLE_GUEST, TURN_ROLE_HOST,
+    TurnPathCodec, TurnSession, TURN_BIND_OK, TURN_BIND_ROLE_CONFLICT, TURN_KEEPALIVE_INTERVAL,
+    TURN_ROLE_GUEST, TURN_ROLE_HOST,
 };
 use crate::api::ApiClient;
 use crate::protocol::punch_auth::derive_direct_key;
-use crate::transport::rudp_conn::{ChannelDataPathCodec, LogFn, RudpConn};
+use crate::transport::rudp_conn::{
+    ChannelDataPathCodec, LogFn, RudpConn, RESIDENT_BRIDGE_CAPABILITY,
+};
 
 // ---- 常量（逐条抄录）----
 
@@ -52,7 +54,6 @@ pub const STD_TURN_CHANNEL: u16 = 0x4000;
 
 /// 阶段名
 pub const PHASE_TURN: &str = "turn";
-pub const PHASE_PRELAY_HINT: &str = "relay";
 pub const STATUS_TRYING: &str = "trying";
 pub const STATUS_SUCCESS: &str = "success";
 pub const STATUS_FAILED: &str = "failed";
@@ -60,6 +61,10 @@ pub const STATUS_FAILED: &str = "failed";
 pub const KEY_AUTO_TURN_FAILED: &str = "voxlink.turn.failed";
 /// 标准 TURN 能力名
 pub const CAP_STD_TURN_V1: &str = "stdTurnV1";
+/// 单条 MC 连接零下行判死窗：房主侧一传输一会话，超时即重建承载。
+pub const SESSION_NO_DOWNLINK_MS: i64 = 6_000;
+/// 重建冷却：同一条连接不反复触发。
+pub const SESSION_REBUILD_COOLDOWN_MS: i64 = 20_000;
 
 // ---- 信令字段取值（对齐 sigStr/sigInt/sigInt64/sigBool）----
 
@@ -259,6 +264,14 @@ pub trait TurnHost: Send + Sync {
         false
     }
     fn relay_fail_or_auto(&self, _key: &str, _text: &str) {}
+    /// 是否已武装"下一段载具热切"（会话收尾后重建承载时用）。
+    fn carrier_swap_armed(&self) -> bool {
+        false
+    }
+    /// 武装热切：下一段 TURN 建好后走 swap，本地端口不动。
+    fn arm_carrier_swap(&self) {}
+    /// 触发一次承载重建（不碰本地桥）。
+    fn request_carrier_rebuild(&self) {}
     fn auto_relay_failover_or_end(&self, _key: &str, _text: &str) {}
     fn relay_recovered(&self) -> bool {
         false
@@ -610,7 +623,13 @@ impl TurnOrchestrator {
             std_turn_close(&std_session);
         }
         if let Some(bridge) = bridge {
-            bridge.stop();
+            // guest 侧的桥是**常驻监听**（玩家手里那条 127.0.0.1:端口）。
+            // 换承载/传输判死都只该换腿，不能把监听一起带走——旧形态在这里 stop()，
+            // 于是传输一断端口就消失（实测 54986 → 56206），玩家复制好的地址当场失效。
+            // 会话真正结束（退房/退出）由 Engine::teardown → stop_guest_bridge() 统一收尾。
+            if is_host {
+                bridge.stop();
+            }
         }
         if let Some(transport) = transport {
             let _ = transport.close();
@@ -864,6 +883,13 @@ impl TurnOrchestrator {
         self.apply_turn_auth(&transport, &code, &client_id, room.as_ref(), None);
         let punch_auth = host_supports_cap(room.as_ref(), "punchAuthV1")
             && crate::protocol::punch_auth::derive_direct_key(&code, &client_id).is_some();
+        // residentBridgeV1：双方都声明时常驻桥能力生效，TURN 承载也进 mux 模式
+        // （chan0 的 1 字节 EOF 才能承载"本次 MC 会话结束"的边界）。
+        // 信号字段必须与实际 enable_mux 同源，否则房主开 mux、房客没开会解不开帧。
+        let resident = host_supports_cap(room.as_ref(), RESIDENT_BRIDGE_CAPABILITY);
+        if resident {
+            transport.enable_mux();
+        }
         self.lock().transport = Some(transport);
 
         self.host.send_signal(
@@ -877,6 +903,7 @@ impl TurnOrchestrator {
                 "expire": alloc.expire_sec,
                 "clientId": client_id,
                 "punchAuth": punch_auth,
+                "residentBridge": resident,
             }),
         );
 
@@ -955,6 +982,11 @@ impl TurnOrchestrator {
         };
         self.host
             .net_log("info", "标准 TURN guest 已分配 relay，发送 turn_alloc");
+        // 与 stdTurn 建传输时 enable_mux 的判据同源：房主不支持常驻桥就发 false。
+        let resident = host_supports_cap(
+            self.host.snapshot_room().as_ref(),
+            RESIDENT_BRIDGE_CAPABILITY,
+        );
         self.host.send_signal(
             "turn_alloc",
             "host",
@@ -967,6 +999,7 @@ impl TurnOrchestrator {
                 "relayPort": relay.port(),
                 "clientId": client_id,
                 "punchAuth": true,
+                "residentBridge": resident,
             }),
         );
         self.spawn_ready_watchdog(true, 0);
@@ -1162,7 +1195,10 @@ impl TurnOrchestrator {
             })));
             me.apply_turn_auth(&transport, &room_code, "", None, Some(&data));
             me.lock().transport = Some(transport.clone());
-            // TURN 承载不开 mux
+            // residentBridgeV1：对端 turn_alloc 显式声明才开 mux（旧版 guest 无此字段 → 保持明文流）。
+            if turn_sig_bool(&data, "residentBridge") {
+                transport.enable_mux();
+            }
             transport.start();
             me.host.start_host_lazy_bridge(transport.clone(), mc_port);
             me.start_turn_bg_monitor();
@@ -1310,7 +1346,10 @@ impl TurnOrchestrator {
             transport.set_logf(me.host.logf());
             me.apply_turn_auth(&transport, &room_code, "", None, Some(&data));
             me.lock().transport = Some(transport.clone());
-            // TURN 承载不开 mux
+            // residentBridgeV1：对端 turn_alloc 显式声明才开 mux（与自研 TURN 分支同口径）。
+            if turn_sig_bool(&data, "residentBridge") {
+                transport.enable_mux();
+            }
             transport.start();
             me.host.start_host_lazy_bridge(transport.clone(), mc_port);
             me.start_turn_bg_monitor();
@@ -1348,11 +1387,6 @@ impl TurnOrchestrator {
             });
             me.host.net_log("info", "标准 TURN host 通路已建立");
         });
-    }
-
-    /// host 本端 clientId
-    pub fn host_client_id(&self) -> String {
-        self.host.client_id()
     }
 
     // ---- guest：turn_ready 处理 ----
@@ -1455,7 +1489,10 @@ impl TurnOrchestrator {
                 )
             };
             me.apply_turn_auth(&transport, &room_code, &joiner, room.as_ref(), None);
-            // TURN 承载不开 mux
+            // residentBridgeV1：房主支持常驻桥 → 标准 TURN 承载同样进 mux（对齐 self.turn_v1_guest_flow）。
+            if host_supports_cap(room.as_ref(), RESIDENT_BRIDGE_CAPABILITY) {
+                transport.enable_mux();
+            }
             transport.start();
             me.turn_guest_bridge_up(transport);
         });
@@ -1466,9 +1503,25 @@ impl TurnOrchestrator {
         self.start_turn_bg_monitor();
         // 载具热切只在已有 joiner 桥承载时才有意义；冷启动必须直接跳过，
         // 否则会为一次必然 false 的判定付出阻塞式 runtime 调用的代价（曾导致桥卡死）。
-        if self.host.punched_bridge_running() && self.host.try_carrier_swap(&transport) {
+        //
+        // 除打洞桥外还认"常驻本地桥 + 已武装换道"：房主侧一条传输只承载一条
+        // MC 会话，列表 ping 结束后需要重建承载，此时端口必须原样保留。
+        let armed_swap = self.host.carrier_swap_armed();
+        if (self.host.punched_bridge_running()
+            || (armed_swap && crate::net::bridge::joiner_session_alive()))
+            && self.host.try_carrier_swap(&transport)
+        {
             self.host
                 .net_log("info", "[AutoRelay] carrier hot-swapped to TURN");
+            let port = crate::net::bridge::joiner_port();
+            if port > 0 {
+                self.host.notify_state(
+                    PHASE_TURN,
+                    STATUS_SUCCESS,
+                    &format!("127.0.0.1:{port}"),
+                    "",
+                );
+            }
             return;
         }
         {
@@ -1519,6 +1572,7 @@ impl TurnOrchestrator {
                 self.host.arm_relay_verify_watchdog(true);
                 self.host
                     .notify_state(PHASE_TURN, STATUS_SUCCESS, &address, "");
+                self.arm_session_liveness_watchdog();
             }
         }
     }
@@ -1531,16 +1585,55 @@ impl TurnOrchestrator {
         self.teardown_turn(true);
     }
 
-    // ---- host：为后台升直连提供状态 ----
-
-    pub(crate) fn is_bind_busy() -> i32 {
-        TURN_BIND_SERVER_BUSY
+    /// 单条 MC 连接的零下行看门狗。
+    ///
+    /// 背景：房主侧（模组 `P2PBridge` 的 legacy 载具）是"一条传输只承载一条 MC 会话"，
+    /// 会话一结束就把那条腿收走；应用端本地桥却要常驻跨多条连接。于是列表 ping
+    /// 之后玩家真正点"加入"时，新连接没有承载，表现就是"TURN 成功但永远进不去"。
+    /// 这里在"本连接 6s 零下行"时重建承载并热切回同一个本地端口。
+    pub fn arm_session_liveness_watchdog(&self) {
+        if self.host.is_host() {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut rebuilt_at: i64 = 0;
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !me.host.session_present() {
+                    return;
+                }
+                if !crate::net::bridge::joiner_session_alive() {
+                    return;
+                }
+                let started = crate::net::bridge::joiner_conn_started_ms();
+                if started == 0 {
+                    continue;
+                }
+                if crate::net::bridge::joiner_conn_down_ms() >= started {
+                    continue; // 这条连接已经见到下行，交给传输层判活
+                }
+                let now = me.now_ms();
+                if now - started < SESSION_NO_DOWNLINK_MS {
+                    continue;
+                }
+                if now - rebuilt_at < SESSION_REBUILD_COOLDOWN_MS {
+                    continue;
+                }
+                rebuilt_at = now;
+                me.host.net_log(
+                    "warn",
+                    "this MC session has no downlink, rebuilding carrier (local port kept)",
+                );
+                // 本地桥必须留着：只摘句柄，不 stop（端口不能变）
+                let _ = me.lock().bridge.take();
+                me.teardown_turn(false);
+                crate::net::bridge::reset_joiner_conn_probe();
+                me.host.arm_carrier_swap();
+                me.host.request_carrier_rebuild();
+            }
+        });
     }
-}
-
-/// 地址是否是合法 IP:port
-pub fn turn_addr_from_host_port(host: &str, port: i32) -> Option<SocketAddr> {
-    super::turn_client::turn_udp_addr_host_port(host, port)
 }
 
 #[cfg(test)]

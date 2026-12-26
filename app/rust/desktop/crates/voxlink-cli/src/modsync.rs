@@ -33,7 +33,6 @@ pub struct GateOutcome {
     pub notfound: Vec<Value>,
     pub unresolvable: Vec<Value>,
     pub version_diff: Vec<Value>,
-    pub skip_keys: Vec<String>,
     pub total_bytes: i64,
     pub pending_note: Option<Value>,
     pub note_level: i64,
@@ -59,17 +58,6 @@ impl GateOutcome {
             notfound: list("notfound"),
             unresolvable: list("unresolvable"),
             version_diff: list("versionDiff"),
-            skip_keys: data
-                .get("skipKeys")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
             total_bytes: data.get("totalBytes").and_then(Value::as_i64).unwrap_or(0),
             pending_note: data
                 .get("pendingNote")
@@ -490,7 +478,6 @@ mod tests {
         assert_eq!(outcome.downloadable.len(), 1);
         assert_eq!(outcome.notfound.len(), 1);
         assert_eq!(outcome.version_diff.len(), 1);
-        assert_eq!(outcome.skip_keys, vec!["k1", "k2"]);
         let value = outcome.to_value();
         assert_eq!(value["mcVersion"], "1.20.1");
         assert_eq!(value["totalBytes"], 1024);

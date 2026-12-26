@@ -26,7 +26,7 @@ Global flags can appear anywhere after the command words.
 
 ```json
 {
-  "version": "1.0.3",
+  "version": "1.0.4",
   "protocolVersion": 7,
   "capabilities": ["relay","ice_restart","continuous_retry","punchAuthV1","overlayAuthV1","stdTurnV1","relayMuxV1"],
   "build": "cli",
@@ -43,7 +43,7 @@ Global flags can appear anywhere after the command words.
 {
   "ok": true,
   "data": {
-    "version": "1.0.3",
+    "version": "1.0.4",
     "protocolVersion": 7,
     "capabilities": ["..."],
     "build": "cli",

@@ -106,6 +106,54 @@
     });
   }
 
+  /* ---------------- 状态对齐（启动 / 回到前台） ---------------- */
+  var sessionSyncBusy = false;
+  var lastSessionSyncAt = 0;
+
+  // 悬浮窗改房态后，WebView 在后台可能错过 WS 事件；回到前台必须主动拉一次快照对齐。
+  async function syncSessionFromBackend(opts) {
+    opts = opts || {};
+    if (sessionSyncBusy) return;
+    sessionSyncBusy = true;
+    try {
+      var st = await VL.api("GetSessionState");
+      st = st || {};
+      if (st.state === "hosting" || st.state === "in_room") {
+        var room = st.room || {};
+        updateSessionUI(room);
+        if (opts.initial) {
+          VL.enterRoomPage(room, { silent: true });
+        } else if (VL.onSessionStateEvent) {
+          VL.onSessionStateEvent({ state: st.state, room: room });
+        }
+        // 连接卡同样以引擎快照为准（启动恢复/后台期间可能错过 conn:state）
+        try {
+          var conn = await VL.api("GetConnState");
+          if (conn && VL.applyConnSnapshot) VL.applyConnSnapshot(conn);
+        } catch (e) { /* 单次失败保留现有连接卡 */ }
+      } else if (opts.initial) {
+        updateSessionUI(null);
+      } else {
+        var wasInRoom = VL.roomInSession && VL.roomInSession();
+        if (wasInRoom) {
+          updateSessionUI(null);
+          if (VL.onSessionStateEvent) VL.onSessionStateEvent({ state: "idle" });
+        } else {
+          updateSessionUI(null);
+        }
+      }
+    } catch (e) { /* 无后端 / 单次网络失败：保持当前界面 */ }
+    finally { sessionSyncBusy = false; }
+  }
+  VL.syncSessionFromBackend = syncSessionFromBackend;
+
+  function scheduleSessionSync() {
+    var now = Date.now();
+    if (now - lastSessionSyncAt < 400) return;
+    lastSessionSyncAt = now;
+    syncSessionFromBackend();
+  }
+
   /* ---------------- 启动流程 ---------------- */
   async function boot() {
     // 语言包必须在各页首次渲染之前到位：否则列表会先用兜底中文画一遍，
@@ -131,24 +179,23 @@
     try {
       var settings = await VL.api("GetSettings");
       settings = settings || {};
-      VL.applyTheme(settings.theme || "light");
+      VL.themes.current = VL.applyTheme(settings.theme || "light");
       var themeSel = VL.$("#set-theme");
       if (themeSel) themeSel.value = VL.themes.current;
     } catch (e) { /* 无后端：保持默认亮色 */ }
 
     try {
-      var st = await VL.api("GetSessionState");
-      st = st || {};
-      if (st.state === "hosting" || st.state === "in_room") {
-        // 会话恢复：直接进入房间页
-        updateSessionUI(st.room || {});
-        VL.enterRoomPage(st.room || {}, { silent: true });
-        return;
-      }
-      updateSessionUI(null);
+      await syncSessionFromBackend({ initial: true });
     } catch (e) { /* 无后端 */ }
 
-    // 工单回复提示：启动时查一次未读，有回复就浮出提示卡
+    if (document.addEventListener) {
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) scheduleSessionSync();
+      });
+    }
+    window.addEventListener("focus", scheduleSessionSync);
+
+    // 工单回复提示：恢复会话时也要查，不依赖当前所在页面
     if (VL.checkTicketReplies) VL.checkTicketReplies();
 
     // 更新检查放最后: 不阻塞首屏, 也不跟会话恢复抢时序

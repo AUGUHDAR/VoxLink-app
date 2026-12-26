@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -64,8 +64,6 @@ pub const WAVE_SETTLE_WAIT_MS: u64 = 40_000;
 pub const DIRECT_OUTER_RETRY_MAX: usize = 3;
 /// 单次拨号内部重试。
 pub const DIRECT_INNER_RETRY_MAX: usize = 3;
-/// 直连拨号收发缓冲。
-pub const DIRECT_BUF_SIZE: i32 = 32768;
 
 /// 阶段枚举（`as_str` 与 Go 常量一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,9 +270,7 @@ pub(crate) struct State {
     pub(crate) punch: GuestPunchState,
 
     pub(crate) peers: HashMap<String, Arc<Mutex<HostPeer>>>,
-    pub(crate) h_relay_dispatched: HashMap<String, i32>,
     pub(crate) h_tcp_links: Vec<TcpPunchLink>,
-    pub(crate) room_host_sym: bool,
     pub(crate) host_nat_class: NatClass,
 
     // 会话级总超时
@@ -306,10 +302,6 @@ pub(crate) struct State {
     pub(crate) pool_mapped: Option<Mapped>,
     pub(crate) pool_nat_type: String,
 
-    // 后台升直连观察量
-    pub(crate) turn_bg_attempts: i64,
-    pub(crate) turn_standby_attempts: i64,
-
     // 自动中继
     pub(crate) auto_relay_mode: bool,
     pub(crate) auto_relay_armed_round: i64,
@@ -340,9 +332,7 @@ impl Default for State {
             guest: GuestState::default(),
             punch: GuestPunchState::default(),
             peers: HashMap::new(),
-            h_relay_dispatched: HashMap::new(),
             h_tcp_links: Vec::new(),
-            room_host_sym: false,
             host_nat_class: NatClass::Unknown,
             conn_start_ms: 0,
             conn_timeout_sec: 0,
@@ -362,8 +352,6 @@ impl Default for State {
             relay_legs: HashMap::new(),
             pool_mapped: None,
             pool_nat_type: String::new(),
-            turn_bg_attempts: 0,
-            turn_standby_attempts: 0,
             auto_relay_mode: false,
             auto_relay_armed_round: crate::relay::auto::AUTO_RELAY_INITIAL_ROUND,
             carrier_swap_from: String::new(),
@@ -411,7 +399,6 @@ where
 static LOCAL_IP_CACHE: Mutex<(String, i64)> = Mutex::new((String::new(), 0));
 static LOCAL_IP_CANDIDATES_CACHE: Mutex<(Vec<String>, i64)> = Mutex::new((Vec::new(), 0));
 static IPV6_CACHE: Mutex<(bool, i64)> = Mutex::new((false, 0));
-static DIRECT_BUSY: AtomicBool = AtomicBool::new(false);
 
 impl Engine {
     pub fn new(io: Arc<dyn EngineIo>, knobs: EngineKnobs) -> Self {
@@ -472,15 +459,28 @@ impl Engine {
         let happy_link = binding.effective_happy_link();
         let is_host = binding.is_host;
         let room = binding.room.clone();
-        {
-            let mut state = self.st();
-            if state.bound {
-                let same = state.code == binding.code && state.is_host == is_host;
+        let need_teardown = {
+            let state = self.st();
+            if !state.bound {
+                false
+            } else {
+                // 同房同角色但 token/clientId 变了（同房重进换发凭证）不算重复绑定
+                let same = state.code == binding.code
+                    && state.is_host == is_host
+                    && state.token == binding.token
+                    && state.client_id == binding.client_id;
                 if same {
                     self.net_log("info", "忽略重复 bind_session");
                     return;
                 }
+                true
             }
+        };
+        if need_teardown {
+            self.teardown();
+        }
+        {
+            let mut state = self.st();
             let epoch = state.epoch.wrapping_add(1);
             *state = State {
                 epoch,
@@ -545,8 +545,11 @@ impl Engine {
         }
         self.schedule_auto_relay_director_arm();
         self.start_relay_pool();
-        crate::net::bridge::set_joiner_bridge_log(Some(Arc::new(|level: &str, msg: &str| {
-            tracing::debug!(target: "voxlink::bridge", level, msg);
+        // 桥内日志（连接结束 / 载具关闭 / 本地应答 ping）以前只进 tracing::debug，
+        // 既不落盘也不进界面——排查"第二条连接为什么挂了"时等于瞎的。现在直接进连接日志。
+        let bridge_log_engine = self.clone();
+        crate::net::bridge::set_joiner_bridge_log(Some(Arc::new(move |level: &str, msg: &str| {
+            bridge_log_engine.net_log(level, msg);
         })));
         self.notify_state(Phase::P2p, ConnStatus::Trying, "", "");
     }
@@ -574,7 +577,8 @@ impl Engine {
         self.stop_auto_relay_all();
         self.stop_relay_pool();
         crate::relay::prewarm::stop();
-        crate::net::bridge::stop_joiner_session();
+        // 会话结束：常驻监听连同端口一起收掉（换承载时是不收的）。
+        crate::net::bridge::stop_guest_bridge();
         self.teardown_turn(false);
         self.cancel_connection_timeout();
 
@@ -585,6 +589,7 @@ impl Engine {
             mut g_bridge,
             mut g_tcp_listener,
             mut g_tcp_conn,
+            g_tcp_stop,
             mut r_rudp,
             mut r_bridge,
             mut r_sock,
@@ -614,6 +619,7 @@ impl Engine {
                 state.punch.bridge.take(),
                 state.punch.tcp_listener.take(),
                 state.punch.tcp_conn.take(),
+                state.punch.tcp_bridge_stop.take(),
             );
             let r = (
                 state.r_rudp.take(),
@@ -626,8 +632,8 @@ impl Engine {
                 ..State::default()
             };
             (
-                taken.0, taken.1, taken.2, taken.3, taken.4, taken.5, r.0, r.1, r.2, peers,
-                tcp_links, extra, bye,
+                taken.0, taken.1, taken.2, taken.3, taken.4, taken.5, taken.6, r.0, r.1, r.2,
+                peers, tcp_links, extra, bye,
             )
         };
 
@@ -661,6 +667,7 @@ impl Engine {
         if let Some(conn) = g_tcp_conn.take() {
             drop(conn);
         }
+        drop(g_tcp_stop);
         for link in tcp_links.drain(..) {
             drop(link);
         }
@@ -787,8 +794,11 @@ impl Engine {
                         .unwrap_or_default()
                         .to_owned()
                 };
+                // 模组端在信令里发的是 modVersion（SignalingClient.java:218/312），
+                // 老代码只认 hostModVersion，于是模组房永远显示"版本: 未知"。
                 let version = value
                     .get("hostModVersion")
+                    .or_else(|| value.get("modVersion"))
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
@@ -1128,10 +1138,6 @@ impl Engine {
 
     pub fn has_peer(&self, id: &str) -> bool {
         self.st().peers.contains_key(id)
-    }
-
-    fn set_mapped(&self, mapped: Option<Mapped>) {
-        self.st().guest.mapped = mapped;
     }
 
     fn guest_p2p_done(&self) -> bool {
@@ -1694,6 +1700,12 @@ impl Engine {
             if outcome.result.recv_punch > 0 || outcome.result.recv_ack > 0 {
                 self.st().guest.recv_ever = true;
             }
+            if self.guest_p2p_done() {
+                // 直连 TCP 桥已在这一拍内胜出：别再报 Trying 把界面地址清掉。
+                puncher.cancel();
+                self.close_guest_punch_sock(&sock);
+                return;
+            }
             let classified = classify_punch_failure(Some(&outcome.result));
             if classified == PunchFailureReason::PredictionOff {
                 let count = {
@@ -1835,6 +1847,16 @@ impl Engine {
             puncher.cancel();
             self.close_guest_punch_sock(sock);
             self.net_log("info", "p2p new carrier hot-swapped, bridge untouched");
+            // 换道会先把界面置回"连接中"：端口没变，立刻补一条 success 收回来。
+            let port = crate::net::bridge::joiner_port();
+            if port > 0 {
+                self.notify_state(
+                    Phase::P2p,
+                    ConnStatus::Success,
+                    &format!("127.0.0.1:{port}"),
+                    "",
+                );
+            }
             return;
         }
         rc.start();
@@ -1843,6 +1865,11 @@ impl Engine {
             let engine = down_engine.clone();
             spawn_bg(async move { engine.guest_bridge_down().await });
         });
+        self.arm_carrier_rebuild_hook();
+        crate::net::bridge::set_host_resident_capable(host_supports_cap(
+            self.io().snapshot_room().as_ref(),
+            crate::transport::RESIDENT_BRIDGE_CAPABILITY,
+        ));
         let bridge = match crate::net::bridge::start_guest_bridge(rc.clone(), Some(down)).await {
             Ok((address, bridge)) => {
                 let accepted = {
@@ -1884,6 +1911,11 @@ impl Engine {
         self.start_voice_forward(rc.clone(), false);
         let _ = self.send_signal("connected", json!({}), "host").await;
         self.notify_state(Phase::P2p, ConnStatus::Success, &bridge, "");
+        // 房主侧一条传输只承载一条 MC 会话：列表 ping 结束后这条腿就没了。
+        // 挂零下行看门狗，玩家点"加入"的新连接才能触发承载重建。
+        if let Some(turn) = self.turn_orchestrator() {
+            turn.arm_session_liveness_watchdog();
+        }
     }
 
     /// 收到 holepunch_mapped。
@@ -2011,13 +2043,14 @@ impl Engine {
 
     /// 拆 guest p2p 隧道与桥（不动 TURN/中继）。
     pub fn guest_teardown_p2p(&self) {
-        let (rudp, bridge, listener, conn) = {
+        let (rudp, bridge, listener, conn, stop) = {
             let mut state = self.st();
             (
                 state.punch.rudp.take(),
                 state.punch.bridge.take(),
                 state.punch.tcp_listener.take(),
                 state.punch.tcp_conn.take(),
+                state.punch.tcp_bridge_stop.take(),
             )
         };
         {
@@ -2033,6 +2066,7 @@ impl Engine {
         }
         drop(listener);
         drop(conn);
+        drop(stop);
     }
 
     /// 心跳闭环：链路死亡 → 通知对端 + 以最近 offer 重新驱动打洞。
@@ -2334,38 +2368,6 @@ impl Engine {
             .to_owned()
     }
 
-    fn room_nat_type(&self) -> String {
-        self.io()
-            .snapshot_room()
-            .and_then(|room| {
-                room.get("natType")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default()
-    }
-
-    /// 房间 NAT 是否对称（ConnectionManager.java:3867）。
-    fn room_nat_type_symmetric(&self) -> bool {
-        crate::protocol::stun_probe::stun_nat_type_from_key(&self.room_nat_type()).symmetric()
-    }
-
-    /// 房主侧自盖章的对称判定。
-    pub fn room_host_symmetric(&self) -> bool {
-        self.st().room_host_sym
-    }
-
-    pub fn set_room_host_symmetric(&self, value: bool) {
-        self.st().room_host_sym = value;
-    }
-
-    /// 该房客是否已有链路。
-    fn connection_won_for(&self, peer: &Arc<Mutex<HostPeer>>) -> bool {
-        let state = self.st();
-        let peer = lock(peer);
-        !state.h_tcp_links.is_empty() || peer.rudp.is_some()
-    }
-
     /// connected / relay_ready：对端桥已就绪的双向证据。
     fn host_on_connected(&self, from: &str) {
         let Some(peer) = self.peer_of(from) else {
@@ -2488,21 +2490,33 @@ impl Engine {
 
     /// host 侧连接主流程：绑 hostPort → STUN → 签发 offer → 等 punch_info → 轮次打洞 → lazy 桥。
     pub async fn host_serve_join(&self, peer_id: &str, host_port: i32) {
-        let sock = match punch_listen(host_port) {
-            Ok(sock) => sock,
-            Err(error) => {
-                self.net_log("error", &format!("host punch socket failed: {error}"));
-                if let Some(peer) = self.peer_of(peer_id) {
-                    self.drop_host_peer(&peer);
-                }
-                return;
-            }
-        };
         let epoch = self.epoch();
-        let probe = crate::protocol::stun_probe::stun_probe_server_groups(
-            &crate::protocol::stun_probe::stun_server_groups_from_detector(),
-        )
-        .await;
+        let (sock, precollected, probe) = {
+            let (pre_sock, pre_map) = crate::relay::precollect::take_for_host(self.now_ms());
+            let sock = match pre_sock {
+                Some(sock) => sock,
+                None => match punch_listen(host_port) {
+                    Ok(sock) => sock,
+                    Err(error) => {
+                        self.net_log("error", &format!("host punch socket failed: {error}"));
+                        if let Some(peer) = self.peer_of(peer_id) {
+                            self.drop_host_peer(&peer);
+                        }
+                        return;
+                    }
+                },
+            };
+            let probe = match crate::protocol::stun_probe::stun_get_cached_result() {
+                Some(cached) => cached,
+                None => {
+                    crate::protocol::stun_probe::stun_probe_server_groups(
+                        &crate::protocol::stun_probe::stun_server_groups_from_detector(),
+                    )
+                    .await
+                }
+            };
+            (sock, pre_map, probe)
+        };
         if !self.alive_at(epoch) {
             return;
         }
@@ -2511,9 +2525,7 @@ impl Engine {
             Some(&probe),
         );
         crate::protocol::stun_probe::stun_set_cached_result(probe.clone());
-        // 房客到达时优先吃开房阶段预采集的结果：映射已温热就省掉这次完整 STUN
-        // （Java HostPortPrecollect 的意义正是省 1~3s 首包延迟）。
-        let precollected = crate::relay::precollect::take_fresh(self.now_ms());
+        // 复用同一预收集 socket 的旧映射；socket 已换则不匹配本地端口。
         let samples = self.stun_samples(&sock, &urls, 2, 2).await;
         let mut host_mapped = samples.first().map(Mapped::from_stun);
         if host_mapped.is_none() {
@@ -3507,6 +3519,16 @@ impl Engine {
         Some(orchestrator)
     }
 
+    /// 把"重建承载"的入口交给本地桥：玩家 ping/登录时桥自己会催一条新腿。
+    pub fn arm_carrier_rebuild_hook(&self) {
+        if let Some(orchestrator) = self.turn_orchestrator() {
+            let host = orchestrator.host.clone();
+            crate::net::bridge::set_carrier_rebuild_hook(Some(Arc::new(move || {
+                host.request_carrier_rebuild();
+            })));
+        }
+    }
+
     fn reset_turn_orchestrator(&self) {
         if let Some(turn) = lock(&self.inner.turn).take() {
             turn.teardown_turn(false);
@@ -3936,6 +3958,11 @@ impl Engine {
             let engine = down_engine.clone();
             spawn_bg(async move { engine.relay_bridge_down().await });
         });
+        self.arm_carrier_rebuild_hook();
+        crate::net::bridge::set_host_resident_capable(host_supports_cap(
+            self.io().snapshot_room().as_ref(),
+            crate::transport::RESIDENT_BRIDGE_CAPABILITY,
+        ));
         let bridge = match crate::net::bridge::start_guest_bridge(rc.clone(), Some(down)).await {
             Ok((address, bridge)) => {
                 let accepted = {
@@ -4176,11 +4203,6 @@ impl Engine {
                 self.net_log("warn", &format!("[Relay] cross-room declined: {error}"));
             }
         }
-    }
-
-    /// 把 dispatcher 中的专用腿镜像到会话清理账本。
-    fn retain_relay_legs(&self, _peer_id: &str, _host_key: String, _peer_key: String) {
-        // 专用腿由 GlobalRelayDispatcher 统一持有并在 reset 时关闭。
     }
 
     // ---- TCP 打洞（SimOpen） ----
@@ -4787,15 +4809,21 @@ impl Engine {
         .await;
     }
 
-    /// 直连胜出后的建桥：拨房主 → 本地 127.0.0.1 随机口 → 双向搬运。
-    async fn guest_connect_via_bridge(&self, host: &str, port: i32) {
+    /// 直连胜出后的建桥：确认房主可达 → 本地 127.0.0.1 随机口 → 每条 MC 会话现拨一条房主连接。
+    ///
+    /// 对齐模组 P2PBridge 的直连 joiner 行为：**每条本地 MC 连接现开一条到房主 TCP 桥的连接**，
+    /// 不在房间建立时预拨一条闲置连接池着。房主 TCP 桥一 accept 就会去连本地 MC 服务器，
+    /// 预拨连接闲置久了会被 MC 握手超时/清理打断，等玩家点「加入」时拿到的是一条死连接。
+    /// 列表 ping 仍在本地应答，不碰房主连接。
+    pub(crate) async fn guest_connect_via_bridge(&self, host: &str, port: i32) {
         if port <= 0 || host.is_empty() {
             return;
         }
         if self.st().punch.p2p_done {
             return;
         }
-        let Some(conn) =
+        // 可达性确认：拿到后立刻丢弃，绝不当成后续登录会话的池化连接。
+        let Some(probe_conn) =
             direct_dial_with_retry(host, port, self.inner.knobs.direct_dial_timeout).await
         else {
             // 直连失败直接拉黑 5 分钟并清 UDP 计数（Go recordDirectFailure）
@@ -4809,21 +4837,62 @@ impl Engine {
             );
             return;
         };
-        let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await else {
-            self.net_log("warn", "direct local bridge listener create failed");
-            return;
+        drop(probe_conn);
+        // 接管粘性端口前必须等在跑的 MC 登录会话收尾，再停掉旧常驻桥（UDP/TURN），
+        // 否则要么端口被旧监听占着换成了新端口，要么把玩家正在玩的会话掐断。
+        let _session_guard = crate::net::bridge::joiner_session_lock().lock().await;
+        crate::net::bridge::stop_resident_guest_bridge();
+        let preferred = crate::net::bridge::sticky_guest_port();
+        let listener = if preferred != 0 {
+            let mut bound = None;
+            for attempt in 0..40 {
+                match tokio::net::TcpListener::bind(("127.0.0.1", preferred)).await {
+                    Ok(listener) => {
+                        bound = Some(listener);
+                        break;
+                    }
+                    Err(_) if attempt < 39 => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    Err(_) => {}
+                }
+            }
+            match bound {
+                Some(listener) => listener,
+                None => match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await {
+                    Ok(listener) => listener,
+                    Err(_) => {
+                        self.net_log("warn", "direct local bridge listener create failed");
+                        return;
+                    }
+                },
+            }
+        } else {
+            match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await {
+                Ok(listener) => listener,
+                Err(_) => {
+                    self.net_log("warn", "direct local bridge listener create failed");
+                    return;
+                }
+            }
         };
         let Ok(address) = listener.local_addr() else {
             return;
         };
-        let remote = Arc::new(conn);
+        crate::net::bridge::remember_guest_port(address.port());
+        let listener = Arc::new(listener);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let accepted = {
             let mut state = self.st();
             let accepted = !(state.punch.p2p_done || !state.bound);
             if accepted {
                 state.punch.p2p_done = true;
-                state.punch.tcp_listener = Some(Arc::new(listener));
-                state.punch.tcp_conn = Some(remote.clone());
+                state.punch.tcp_listener = Some(Arc::clone(&listener));
+                state.punch.tcp_conn = None;
+                // 顶掉可能残留的旧监听停止信号（旧任务随之退出，端口释放）。
+                if let Some(old_stop) = state.punch.tcp_bridge_stop.replace(stop_tx) {
+                    drop(old_stop);
+                }
                 if let Some(puncher) = state.punch.puncher.take() {
                     puncher.cancel();
                 }
@@ -4834,17 +4903,73 @@ impl Engine {
             return;
         }
         let engine = self.clone();
+        let direct_host = host.to_owned();
         spawn_bg(async move {
-            let Some(listener) = engine.st().punch.tcp_listener.clone() else {
-                return;
-            };
-            let Ok((mc, _)) = listener.accept().await else {
-                return;
-            };
-            let Some(remote) = engine.st().punch.tcp_conn.clone() else {
-                return;
-            };
-            pump_tcp_pair(Arc::new(mc), remote).await;
+            let mut stop_rx = stop_rx;
+            loop {
+                let accepted = tokio::select! {
+                    _ = &mut stop_rx => None,
+                    result = listener.accept() => result.ok(),
+                };
+                let Some((mc, _)) = accepted else {
+                    return;
+                };
+                let _ = mc.set_nodelay(true);
+                let engine = engine.clone();
+                let direct_host = direct_host.clone();
+                tokio::spawn(async move {
+                    let mut mc = mc;
+                    // 真实 MC 客户端：先 status ping，再登录。ping 必须在本地应答，
+                    // 否则一条一次性的直连腿会被 ping 白白吃掉（玩家永远进不去）。
+                    match crate::net::mc_status::peek_handshake(&mut mc).await {
+                        crate::net::mc_status::Probe::Handshake {
+                            protocol,
+                            next_state: 1,
+                            ..
+                        } => {
+                            engine.net_log("info", "本地应答服务器列表 ping（直连桥，不消耗腿）");
+                            crate::net::mc_status::answer_status(&mut mc, protocol).await;
+                        }
+                        crate::net::mc_status::Probe::Legacy => {
+                            crate::net::mc_status::answer_legacy(&mut mc).await;
+                        }
+                        crate::net::mc_status::Probe::Handshake {
+                            next_state, raw, ..
+                        } => {
+                            engine.net_log(
+                                "info",
+                                &format!("MC 登录连接到达（直连桥，next_state={next_state}），现拨房主连接"),
+                            );
+                            let _session = crate::net::bridge::joiner_session_lock().lock().await;
+                            let Some(conn) = direct_dial_with_retry(
+                                &direct_host,
+                                port,
+                                engine.inner.knobs.direct_dial_timeout,
+                            )
+                            .await
+                            else {
+                                engine.net_log("warn", "直连腿重建失败，本条连接断开（请重试）");
+                                return;
+                            };
+                            let _ = conn.set_nodelay(true);
+                            pump_tcp_pair_prefixed(Arc::new(mc), Arc::new(conn), raw).await;
+                            engine.net_log("info", "MC 连接结束，直连桥保持常驻等待下一条连接");
+                        }
+                        crate::net::mc_status::Probe::Unknown { buffered } => {
+                            let Some(conn) = direct_dial_with_retry(
+                                &direct_host,
+                                port,
+                                engine.inner.knobs.direct_dial_timeout,
+                            )
+                            .await
+                            else {
+                                return;
+                            };
+                            pump_tcp_pair_prefixed(Arc::new(mc), Arc::new(conn), buffered).await;
+                        }
+                    }
+                });
+            }
         });
         self.net_log("info", "direct connection established");
         self.notify_state(
@@ -5165,8 +5290,7 @@ impl Engine {
                 punch_ms
             };
             let local_sym = state.guest.local_nat.is_symmetric();
-            let host_sym = state.room_host_sym
-                || state.guest.remote_nat == NatClass::HardSym
+            let host_sym = state.guest.remote_nat == NatClass::HardSym
                 || state.guest.remote_nat == NatClass::EasySym;
             let (map_known, since_map_ms, gate_open) = {
                 let now = self.now_ms();
@@ -5648,6 +5772,11 @@ impl Engine {
         }
         self.st().carrier_swap_from.clear();
         let journal = crate::net::bridge::take_joiner_uplink_journal();
+        // 换上的新腿（TURN/直连重建）同样按房主常驻能力决定会话结束后是否复用。
+        crate::net::bridge::set_host_resident_capable(host_supports_cap(
+            self.io().snapshot_room().as_ref(),
+            crate::transport::RESIDENT_BRIDGE_CAPABILITY,
+        ));
         if !crate::net::bridge::swap_joiner_carrier(Some(transport.clone()), journal).await {
             self.net_log(
                 "warn",
@@ -6098,6 +6227,11 @@ impl crate::protocol::turn_flow::TurnHost for TurnBridge {
     ) -> Result<crate::protocol::turn_flow::GuestBridge, String> {
         // 本函数由同步 trait 方法调用，但不一定运行在 Tokio 工作线程上；
         // 直接 Runtime::block_on 在 runtime 内会 panic/死锁（TURN 桥因此永远建不起来）。
+        self.engine.arm_carrier_rebuild_hook();
+        crate::net::bridge::set_host_resident_capable(host_supports_cap(
+            self.engine.io().snapshot_room().as_ref(),
+            crate::transport::RESIDENT_BRIDGE_CAPABILITY,
+        ));
         let build = || async move {
             crate::net::bridge::start_guest_bridge(transport, Some(down))
                 .await
@@ -6153,6 +6287,28 @@ impl crate::protocol::turn_flow::TurnHost for TurnBridge {
 
     fn relay_fail_or_auto(&self, key: &str, text: &str) {
         self.engine.relay_fail_or_auto(key, text);
+    }
+
+    fn carrier_swap_armed(&self) -> bool {
+        !self.engine.st().carrier_swap_from.is_empty()
+    }
+
+    fn arm_carrier_swap(&self) {
+        // 与自动换道同一条路：下一段载具到达时 try_carrier_swap 接手，端口不动。
+        self.engine.st().carrier_swap_from = crate::relay::auto::CARRIER_FROM_TURN.to_owned();
+    }
+
+    fn request_carrier_rebuild(&self) {
+        // 承载已随上一条 MC 会话收尾：TURN 走自动中继，直连走 ICE 重打。
+        // 两条路都由 arm_carrier_swap 武装过换道位，新载具到达时热切，端口不动。
+        let engine = self.engine.clone();
+        spawn_bg(async move {
+            if engine.turn_active() {
+                engine.fire_auto_turn().await;
+            } else {
+                engine.guest_ice_restart();
+            }
+        });
     }
 
     fn auto_relay_failover_or_end(&self, key: &str, text: &str) {
@@ -6318,6 +6474,36 @@ pub async fn direct_dial_with_retry(
 
 /// 双向搬运两条 TCP 连接。
 pub async fn pump_tcp_pair(a: Arc<tokio::net::TcpStream>, b: Arc<tokio::net::TcpStream>) {
+    pump_tcp_pair_prefixed(a, b, Vec::new()).await;
+}
+
+/// 同上，但先把已经读出来的首包补发给对端（本地应答过握手之后要用）。
+pub async fn pump_tcp_pair_prefixed(
+    a: Arc<tokio::net::TcpStream>,
+    b: Arc<tokio::net::TcpStream>,
+    prefix: Vec<u8>,
+) {
+    if !prefix.is_empty() {
+        // 首包可能碰到 WouldBlock / 部分写入：必须等到写全再开泵，
+        // 旧实现 try_write 一次失败就直接掐断整条连接。
+        let mut written = 0usize;
+        while written < prefix.len() {
+            if b.as_ref().writable().await.is_err() {
+                return;
+            }
+            match b.as_ref().try_write(&prefix[written..]) {
+                Ok(0) => return,
+                Ok(step) => written += step,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::Interrupted =>
+                {
+                    continue;
+                }
+                Err(_) => return,
+            }
+        }
+    }
     let a_clone = a.clone();
     let b_clone = b.clone();
     let forward = tokio::spawn(async move {
@@ -6618,25 +6804,6 @@ fn local_ipv4_windows_adapters() -> Vec<String> {
     }
 }
 
-#[cfg(any(windows, test))]
-pub(crate) fn ipv4_from_ipconfig_text(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let key = key.trim().to_ascii_lowercase();
-        if key.contains("ipv4") || key.contains("ip 地址") || key == "ip address" {
-            if let Ok(ip) = value.trim().parse::<std::net::Ipv4Addr>() {
-                if !ip.is_loopback() && !ip.is_unspecified() {
-                    out.push(ip.to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
 /// 用 UDP `connect` 让系统选路，读回本地出口地址（无额外依赖）。
 ///
 /// 覆盖多个默认网关（多网卡/多出口），每个目标给出当前路由选中的本机地址。
@@ -6909,10 +7076,6 @@ impl crate::protocol::turn_flow::BridgeHandle for TcpBridgeHandle {
         self.0.stop();
     }
 }
-
-/// 跨房中继两条腿的超时（relay_global.go）。
-const XRELAY_HOST_LEG_TIMEOUT: Duration = Duration::from_secs(15);
-const XRELAY_PEER_LEG_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 房内中继派发扇出：热备请求只派一人（对齐模组端 dispatchRelaySetup）。
 pub(crate) fn relay_dispatch_fanout(standby: bool) -> usize {

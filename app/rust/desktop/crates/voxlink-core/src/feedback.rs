@@ -7,7 +7,6 @@ use std::time::Duration;
 
 const MAX_RESPONSE_BYTES: usize = (4 << 20) as usize;
 pub(crate) const FEEDBACK_MAX_TOTAL_BYTES: u64 = 500 << 20;
-const EMPTY_MESSAGE: &str = "写点什么，或者附上日志吧";
 #[cfg(not(test))]
 pub(crate) const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 #[cfg(test)]
@@ -26,11 +25,6 @@ pub struct FeedbackSubmitRequest {
     pub files: Vec<String>,
     #[serde(default)]
     pub include_logs: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FeedbackFileError {
-    TooLarge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,22 +152,6 @@ pub fn feedback_parse_response(value: Value) -> FeedbackResult {
             .and_then(Value::as_i64)
             .unwrap_or(0),
     }
-}
-
-pub fn feedback_error(code: &str, message: impl Into<String>) -> crate::Envelope {
-    crate::Envelope::from_api_value(serde_json::json!({
-        "ok": false,
-        "error": code,
-        "message": message.into(),
-    }))
-}
-
-pub fn ticket_error(code: &str, message: impl Into<String>) -> crate::Envelope {
-    crate::Envelope::from_api_value(serde_json::json!({
-        "ok": false,
-        "error": code,
-        "message": message.into(),
-    }))
 }
 
 pub async fn submit_feedback_multipart(
@@ -336,10 +314,6 @@ async fn read_response(mut response: reqwest::Response) -> Result<Vec<u8>, APIEr
         }
     }
     Ok(bytes)
-}
-
-pub fn empty_message() -> &'static str {
-    EMPTY_MESSAGE
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@
   };
   var signals = [];         // {type, from, data, timestamp}
   var leaveArmed = false;   // 二次确认状态
+  var leaveTimer = null;    // 二次确认的自动收回计时器
 
   /* ---------------- 信令事件渲染映射 ---------------- */
   function renderSignalItem(s) {
@@ -122,56 +123,67 @@
   }
 
   /* ---------------- ModSync ---------------- */
+  // 没配实例时，光看"房主未发布必装清单"会以为一切正常——实际是同步根本没开。
+  // 这里在当前卡片上直接说明，并给一个就地配置的入口。
+  function modsyncUnconfiguredHTML() {
+    var st = VL.modsyncState && VL.modsyncState();
+    if (!st || st.configured) return "";
+    return '<div class="modsync-warn">' +
+      VL.esc(VL.t("voxlink.app.modsync.no_instance_card", "未配置 MC 实例，必装 Mod 不会自动同步到你的游戏")) + "</div>" +
+      '<div style="margin:6px 0"><button type="button" class="btn btn-ghost btn-sm" id="mods-setup">' +
+      VL.esc(VL.t("voxlink.app.modsync.no_instance_card_btn", "配置实例")) + "</button></div>";
+  }
+
   function renderMods(data) {
     var body = VL.$("#mods-body");
     if (!body) return;
     data = data || {};
+    var html;
 
     if (data.supported === false) {
-      body.innerHTML = '<div class="mini-note">' +
+      html = '<div class="mini-note">' +
         VL.esc(VL.t("voxlink.app.mods.unsupported", "房主未开启 ModSync 或当前版本不支持必装清单 qwq")) + "</div>";
-      return;
-    }
-    if (!data.ready) {
-      body.innerHTML = '<div class="mini-note">' +
+    } else if (!data.ready) {
+      html = '<div class="mini-note">' +
         VL.esc(VL.t("voxlink.app.mods.not_published", "房主未发布必装清单，先进游戏等一等吧 (・ω・)")) + "</div>";
-      return;
-    }
-
-    var mods = data.mods || [];
-    if (!mods.length) {
-      body.innerHTML = '<div class="mini-note">' +
+    } else if (!(data.mods || []).length) {
+      html = '<div class="mini-note">' +
         VL.esc(VL.t("voxlink.app.mods.empty", "房主发布了空清单——不需要额外 Mod，直接进 :D")) + "</div>";
-      return;
+    } else {
+      var mods = data.mods || [];
+      var rows = mods.map(function (m) {
+        var m1 = m || {};
+        return (
+          "<tr>" +
+          '<td class="strong" title="' + VL.esc(m1.title || "") + '">' +
+          VL.esc(m1.title || m1.fileName || VL.t("voxlink.app.mods.unknown_mod", "未知 Mod")) + "</td>" +
+          '<td title="' + VL.esc(m1.fileName || "") + '">' + VL.esc(m1.fileName || "-") + "</td>" +
+          "<td>" + VL.esc(m1.versionNumber || "-") + "</td>" +
+          "<td>" + VL.esc(VL.fmtSize(m1.size)) + "</td>" +
+          "</tr>"
+        );
+      }).join("");
+      var head = "";
+      if (data.loader || data.mcVersion) {
+        head = '<div class="mini-note" style="text-align:left;padding-top:0">' +
+          VL.esc([data.loader, data.mcVersion].filter(Boolean).join(" · ")) + "</div>";
+      }
+      html = head +
+        '<table class="mini-table"><thead><tr>' +
+        "<th>" + VL.esc(VL.t("voxlink.app.mods.col_name", "名称")) + "</th>" +
+        "<th>" + VL.esc(VL.t("voxlink.app.mods.col_file", "文件")) + "</th>" +
+        "<th>" + VL.esc(VL.t("voxlink.app.mods.col_version", "版本")) + "</th>" +
+        "<th>" + VL.esc(VL.t("voxlink.app.mods.col_size", "大小")) + "</th>" +
+        "</tr></thead><tbody>" + rows + "</tbody></table>";
     }
 
-    var rows = mods.map(function (m) {
-      var m1 = m || {};
-      return (
-        "<tr>" +
-        '<td class="strong" title="' + VL.esc(m1.title || "") + '">' +
-        VL.esc(m1.title || m1.fileName || VL.t("voxlink.app.mods.unknown_mod", "未知 Mod")) + "</td>" +
-        '<td title="' + VL.esc(m1.fileName || "") + '">' + VL.esc(m1.fileName || "-") + "</td>" +
-        "<td>" + VL.esc(m1.versionNumber || "-") + "</td>" +
-        "<td>" + VL.esc(VL.fmtSize(m1.size)) + "</td>" +
-        "</tr>"
-      );
-    }).join("");
-
-    var head = "";
-    if (data.loader || data.mcVersion) {
-      head = '<div class="mini-note" style="text-align:left;padding-top:0">' +
-        VL.esc([data.loader, data.mcVersion].filter(Boolean).join(" · ")) + "</div>";
+    body.innerHTML = modsyncUnconfiguredHTML() + html;
+    var setup = VL.$("#mods-setup");
+    if (setup) {
+      setup.addEventListener("click", function () {
+        if (VL.openModSyncSetup) VL.openModSyncSetup(session.code || "");
+      });
     }
-
-    body.innerHTML =
-      head +
-      '<table class="mini-table"><thead><tr>' +
-      "<th>" + VL.esc(VL.t("voxlink.app.mods.col_name", "名称")) + "</th>" +
-      "<th>" + VL.esc(VL.t("voxlink.app.mods.col_file", "文件")) + "</th>" +
-      "<th>" + VL.esc(VL.t("voxlink.app.mods.col_version", "版本")) + "</th>" +
-      "<th>" + VL.esc(VL.t("voxlink.app.mods.col_size", "大小")) + "</th>" +
-      "</tr></thead><tbody>" + rows + "</tbody></table>";
   }
 
   async function loadMods() {
@@ -196,7 +208,14 @@
     if (catSel && session.category !== undefined) {
       // 当前分类不在列表里（如自定义分类）时动态补一个选项，保证能正常回显
       var cur = session.category || "";
-      if (cur && !catSel.querySelector('option[value="' + cur.replace(/"/g, '\\"') + '"]')) {
+      var exists = false;
+      if (catSel) {
+        var opts = catSel.options || [];
+        for (var oi = 0; oi < opts.length; oi++) {
+          if (opts[oi].value === cur) { exists = true; break; }
+        }
+      }
+      if (cur && !exists) {
         var opt = document.createElement("option");
         opt.value = cur;
         opt.textContent = cur + VL.t("voxlink.app.category.custom_suffix", "（自定义）");
@@ -239,7 +258,9 @@
       label.textContent = session.isHost
         ? VL.t("voxlink.app.room.confirm_close", "确认关闭？")
         : VL.t("voxlink.app.room.confirm_leave", "确认离开？");
-      setTimeout(function () {
+      if (leaveTimer) clearTimeout(leaveTimer);
+      leaveTimer = setTimeout(function () {
+        leaveTimer = null;
         leaveArmed = false;
         btn.classList.remove("armed");
         label.textContent = session.isHost
@@ -249,6 +270,14 @@
       return;
     }
     leaveArmed = false;
+    if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = null; }
+    btn.classList.remove("armed");
+    var btnLabel = btn.querySelector("span:last-child");
+    if (btnLabel) {
+      btnLabel.textContent = session.isHost
+        ? VL.t("voxlink.app.room.close", "关闭房间")
+        : VL.t("voxlink.app.room.leave", "离开房间");
+    }
     btn.disabled = true;
     try {
       await VL.api("LeaveRoom");
@@ -558,6 +587,8 @@
         conn.address = "";
         conn.detail = "";
         connLaneClosed(phase || conn.phase);
+        conn.startedAt = Date.now();
+        connStartTick();
         connRender();
       }
       return;
@@ -600,6 +631,38 @@
     }
   };
 
+  // 回到前台时按 GetConnState 快照覆盖连接卡：后台期间可能错过降级/切道事件。
+  VL.applyConnSnapshot = function (payload) {
+    payload = payload || {};
+    if (!conn || conn.code !== session.code) return;
+    conn.nat = payload.nat || conn.nat || null;
+    var status = payload.status;
+    if (status === "success") {
+      connSuccess(payload.address || "");
+      return;
+    }
+    if (status === "failed") {
+      conn.phase = CONN_TEXT[payload.phase] ? payload.phase : (conn.phase || "p2p");
+      conn.status = "failed";
+      conn.address = "";
+      conn.detail = payload.detail || "";
+      connStopTick();
+      connLaneClosed(conn.phase);
+      connRender();
+      return;
+    }
+    if (status === "trying") {
+      if (conn.status === "success") conn.startedAt = Date.now();
+      conn.phase = CONN_TEXT[payload.phase] ? payload.phase : (conn.phase || "p2p");
+      conn.status = "trying";
+      conn.address = "";
+      conn.detail = payload.detail || "";
+      if (payload.progress) conn.progress = payload.progress;
+      connStartTick();
+      connRender();
+    }
+  };
+
   /* ---------------- 会话状态同步 ---------------- */
   function applySession(s) {
     s = s || {};
@@ -637,7 +700,10 @@
       pill.className = "pill pill-success";
       leaveText.textContent = VL.t("voxlink.app.room.leave", "离开房间");
     }
+    if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = null; }
     leaveArmed = false;
+    var leaveBtn = VL.$("#room-leave");
+    if (leaveBtn) leaveBtn.classList.remove("armed");
   }
 
   function enterRoomRoomData(room) {
@@ -669,6 +735,7 @@
       VL.esc(VL.t("voxlink.app.room.netlog_empty", "暂无日志")) + "</div>";
     VL.$("#mods-body").innerHTML = '<div class="mini-note">' +
       VL.esc(VL.t("voxlink.app.mods.loading", "正在加载必装清单…")) + "</div>";
+    if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = null; }
     leaveArmed = false;
     var btn = VL.$("#room-leave");
     btn.classList.remove("armed");

@@ -36,9 +36,10 @@
 
   /* ---------- 方法调用：与 Wails 一样返回 "JSON 字符串" ---------- */
   var APP_METHODS = [
-    "AutoUpdateOnBoot", "CheckUpdate", "CreateRoom", "DetectMcPorts", "FeedbackSubmit",
-    "GetCategories", "GetLangPack", "GetModSyncSettings", "GetRoomMods", "GetSessionState",
+    "AutoUpdateOnBoot", "CheckUpdate", "CreateRoom", "DetectGamePort", "DetectMcPorts", "FeedbackSubmit",
+    "GetCategories", "GetConnState", "GetLangPack", "GetModSyncSettings", "GetRoomMods", "GetSessionState",
     "GetSettings", "GetStun", "GetUpdateState", "InferInstanceFromDir", "JoinRoom",
+    "LogInfo", "OpenLogDir", "ClearLogs", "SetLogDir",
     "LeaveRoom", "ListRooms", "LogUploadSetEnabled", "LogUploadStatus",
     "ModSyncBypass", "ModSyncCancelDownload", "ModSyncClearGate", "ModSyncDownload",
     "ModSyncDownloadState", "ModSyncGate", "ModSyncHostStatus", "ModSyncMarkSkipped",
@@ -246,6 +247,18 @@
         if (text) text.textContent = envelope.message || "安装失败，原版本已保留。请重试或稍后再试。";
         var now = document.getElementById("upd-now");
         if (now) now.disabled = false;
+      } else if (envelope && envelope.ok === true && envelope.data &&
+                 envelope.data.android) {
+        // 安卓：Rust 已把校验通过的 APK 暂存到 filesDir/update，调起系统安装器
+        var native = window.VoxLinkNative;
+        if (native && typeof native.installUpdate === "function") {
+          native.installUpdate(envelope.data.apkPath || "");
+        } else {
+          var p = document.getElementById("upd-progress");
+          var t = document.getElementById("upd-progress-text");
+          if (p) p.classList.remove("hidden");
+          if (t) t.textContent = "当前环境无法调起系统安装器";
+        }
       }
       return raw;
     });
@@ -258,42 +271,13 @@
   window.go = window.go || {};
   window.go.main = { App: App };
 
-  /* 桌面 update.js 收到 ready 会禁用按钮。移动端只解除禁用并改成明确的安装确认，
-     原点击处理仍调用 StartUpdateDownload，下载已完成时不会重复下载。 */
-  var originalUpdateReady = null;
-  function bindUpdateReady() {
-    if (!window.VL || !VL.on || originalUpdateReady) return;
-    var on = VL.on;
-    VL.on = function (name, callback) {
-      if (name !== "update:ready" || typeof callback !== "function") {
-        return on.call(VL, name, callback);
-      }
-      originalUpdateReady = callback;
-      return on.call(VL, name, function (event) {
-        callback(event);
-        setTimeout(function () {
-          var modal = document.getElementById("upd-modal");
-          var progress = document.getElementById("upd-progress");
-          var text = document.getElementById("upd-progress-text");
-          if (!modal || modal.classList.contains("hidden")) return;
-          if (progress) progress.classList.remove("hidden");
-          if (text) text.textContent = "下载完成。是否现在安装并重启？失败会自动恢复原版本。";
-          var now = document.getElementById("upd-now");
-          var later = document.getElementById("upd-later");
-          if (now) { now.disabled = false; now.textContent = "安装并重启"; }
-          if (later) { later.disabled = false; later.textContent = "稍后安装"; }
-        }, 0);
-      });
-    };
-  }
-  bindUpdateReady();
-
   /* ---------- window.runtime ---------- */
   var listeners = {};
   var ws = null;
   var backoff = 1000;
 
   function dispatch(name, payload) {
+    if (name === "update:ready") showMobileUpdateReady();
     var list = listeners[name] || [];
     for (var i = 0; i < list.length; i++) {
       try { list[i](payload); } catch (e) { /* 单个订阅者异常不拖垮其他 */ }
@@ -339,6 +323,25 @@
 
   connect();
 
+  // 回到前台：后台可能被系统冻结 WebSocket，立即重建连接，避免错过后续会话事件。
+  function reconnectNow() {
+    backoff = 1000;
+    if (ws) {
+      var old = ws;
+      ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onclose = null;
+      old.onerror = null;
+      try { old.close(); } catch (e) { }
+    }
+    connect();
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) reconnectNow();
+  });
+  window.addEventListener("focus", reconnectNow);
+
   /* ---------- 移动端文案纠正 ----------
    * 桌面的「把 mods 文件夹拖到这里」在触屏上没有对应手势（手机/平板无拖拽），
    * 照搬会让玩家对着输入框尝试拖拽后卡住。这里只改移动端文案，入口仍是同一个「浏览」按钮。
@@ -353,28 +356,38 @@
       if (!Object.keys(s).length) return;   // 等语言包就位
       s["voxlink.app.ms.dir_ph"] = "点右侧「浏览」选择 mods 文件夹，或直接输入路径";
       s["voxlink.app.ms.drop_hint"] = "松手即选中（本机不支持拖拽）";
+      s["voxlink.app.settings.log_hint"] = "出问题时把这里的文件发出来就能定位。";
       clearInterval(timer);
     }, 150);
   }
-  function installDownloadedUpdate() {
-    if (window.__voxlinkUpdateInstallBound) return;
-    window.__voxlinkUpdateInstallBound = true;
+  var mobileUpdateWatchTimer = null;
+  function showMobileUpdateReady() {
+    if (mobileUpdateWatchTimer) return;
     var tries = 0;
-    var timer = setInterval(function () {
+    mobileUpdateWatchTimer = setInterval(function () {
       tries++;
-      if (tries > 60) { clearInterval(timer); return; }
+      if (tries > 60) {
+        clearInterval(mobileUpdateWatchTimer);
+        mobileUpdateWatchTimer = null;
+        return;
+      }
       var modal = document.getElementById("upd-modal");
+      if (!modal || modal.classList.contains("hidden")) return;
+      clearInterval(mobileUpdateWatchTimer);
+      mobileUpdateWatchTimer = null;
       var progress = document.getElementById("upd-progress");
       var text = document.getElementById("upd-progress-text");
-      if (!modal || modal.classList.contains("hidden") || !progress || progress.classList.contains("hidden")) return;
-      clearInterval(timer);
-      progress.classList.remove("hidden");
-      if (text) text.textContent = "下载完成。是否现在安装并重启？失败会自动恢复原版本。";
+      if (progress) {
+        progress.classList.remove("hidden");
+        var fill = document.getElementById("upd-progress-fill");
+        if (fill) fill.style.width = "100%";
+      }
+      if (text) text.textContent = "APK 已下载并校验完成，正在调起系统安装器…";
       var now = document.getElementById("upd-now");
       var later = document.getElementById("upd-later");
       if (now) {
         now.disabled = false;
-        now.textContent = "安装并重启";
+        now.textContent = "安装 APK";
         now._voxlinkDownloadedUpdate = true;
       }
       if (later) {
@@ -382,18 +395,15 @@
         later.textContent = "稍后安装";
         later._voxlinkDownloadedUpdate = true;
       }
-    }, 150);
+      // 玩家已经点过「更新」：下载校验完成后自动进入系统安装流程；取消后可再点按钮重试
+      if (!window.__voxlinkMobileAutoInstall) {
+        window.__voxlinkMobileAutoInstall = true;
+        try { App.ApplyUpdate(); } catch (e) { /* 失败文案由 App.ApplyUpdate 展示 */ }
+      }
+    }, 100);
   }
 
-  window.addEventListener("voxlink:update-downloaded", installDownloadedUpdate);
-  if (window.runtime) {
-    var oldEventsOn = window.runtime.EventsOn;
-    window.runtime.EventsOn = function (name, callback) {
-      if (name === "update:ready") installDownloadedUpdate();
-      return oldEventsOn.call(window.runtime, name, callback);
-    };
-  }
-  installDownloadedUpdate();
+  window.addEventListener("voxlink:update-downloaded", showMobileUpdateReady);
 
   patchMobileWording();
 
@@ -532,47 +542,60 @@
       if (tries > 60) { clearInterval(timer); return; }
       var page = document.getElementById("page-settings");
       if (!page) return;
-      if (page.querySelector("#vl-overlay-card")) { clearInterval(timer); return; }
+      if (page.querySelector("#vl-overlay-card")) {
+        clearInterval(timer);
+        return;
+      }
       var host = page.querySelector(".settings-card, .card, .section");
       if (!host) host = page;
 
       var card = document.createElement("div");
       card.id = "vl-overlay-card";
       card.className = host.className || "card";
-
-      var can = n.overlayAvailable();
+      card.style.marginBottom = "16px";
       card.innerHTML =
-        '<div class="vl-row" style="display:flex;align-items:center;justify-content:space-between;gap:12px">' +
+        '<div class="vl-row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px">' +
         '  <div style="min-width:0">' +
         '    <div style="font-weight:600">游戏内悬浮窗</div>' +
-        '    <div style="font-size:12px;color:var(--text-muted);margin-top:4px;line-height:1.5">' +
-        '      在 MC 画面上显示房号与连接地址，建房/加房/看状态不必切出游戏' +
+        '    <div id="vl-overlay-status" style="font-size:12px;color:var(--text-muted);margin-top:4px;line-height:1.5">' +
+        '      在游戏画面上显示房号与连接状态；贴边细条 → 点一下变方形图标 → 再点展开，1 秒后自动收回细条' +
         '    </div>' +
         '  </div>' +
-        '  <button id="vl-overlay-toggle" class="btn btn-ghost" style="flex:none;min-width:92px">' +
-        (can ? "开启" : "去授权") +
+        '  <button id="vl-overlay-toggle" class="btn btn-ghost" style="flex:none;min-width:92px;min-height:48px">' +
         '  </button>' +
         '</div>';
 
       var btn = card.querySelector("#vl-overlay-toggle");
+      function refreshOverlay() {
+        var can = n.overlayAvailable();
+        var running = can && n.overlayRunning();
+        if (!can) btn.textContent = "去授权";
+        else btn.textContent = running ? "关闭悬浮窗" : "开启悬浮窗";
+        btn.disabled = false;
+      }
       btn.addEventListener("click", function () {
         if (!n.overlayAvailable()) {
           n.overlayRequestPermission();
-          btn.textContent = "已授权后点开启";
+          btn.textContent = "授权后自动开启";
           return;
         }
         if (n.overlayRunning()) {
           n.overlayDisable();
-          btn.textContent = "开启";
+          btn.textContent = "开启悬浮窗";
         } else {
           n.overlayEnable();
-          btn.textContent = "关闭";
+          btn.textContent = "关闭悬浮窗";
         }
       });
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) refreshOverlay();
+      });
+      window.addEventListener("focus", refreshOverlay);
 
       insertAfterPageHead(page, card);
+      refreshOverlay();
       clearInterval(timer);
-    }, 200);
+    }, 150);
   }
   /* ---------- 安卓存储权限入口：说明用途，状态变化即时反馈 ---------- */
   function injectStorageCard() {

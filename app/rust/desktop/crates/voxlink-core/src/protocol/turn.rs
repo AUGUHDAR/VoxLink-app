@@ -10,21 +10,17 @@ use sha1::Sha1;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-pub const MT_BIND_REQUEST: u16 = 0x0001;
 pub const MT_ALLOCATE_REQUEST: u16 = 0x0003;
 pub const MT_ALLOCATE_SUCCESS: u16 = 0x0103;
 pub const MT_ALLOCATE_ERROR: u16 = 0x0113;
 pub const MT_REFRESH_REQUEST: u16 = 0x0004;
-pub const MT_REFRESH_SUCCESS: u16 = 0x0104;
 pub const MT_REFRESH_ERROR: u16 = 0x0114;
 pub const MT_CREATE_PERMISSION_REQUEST: u16 = 0x0008;
 pub const MT_CREATE_PERMISSION_SUCCESS: u16 = 0x0108;
-pub const MT_CREATE_PERMISSION_ERROR: u16 = 0x0118;
 pub const MT_CHANNEL_BIND_REQUEST: u16 = 0x0009;
 pub const MT_CHANNEL_BIND_SUCCESS: u16 = 0x0109;
 pub const MT_CHANNEL_BIND_ERROR: u16 = 0x0119;
 
-pub const ATTR_MAPPED_ADDRESS: u16 = 0x0001;
 pub const ATTR_USERNAME: u16 = 0x0006;
 pub const ATTR_MESSAGE_INTEGRITY: u16 = 0x0008;
 pub const ATTR_ERROR_CODE: u16 = 0x0009;
@@ -35,7 +31,6 @@ pub const ATTR_REALM: u16 = 0x0014;
 pub const ATTR_NONCE: u16 = 0x0015;
 pub const ATTR_XOR_RELAYED_ADDRESS: u16 = 0x0016;
 pub const ATTR_REQUESTED_TRANSPORT: u16 = 0x0019;
-pub const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
 pub const ATTR_SOFTWARE: u16 = 0x8022;
 pub const ATTR_FINGERPRINT: u16 = 0x8028;
 

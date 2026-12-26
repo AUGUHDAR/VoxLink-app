@@ -17,8 +17,6 @@ use crate::transport::rudp_conn::DoneSignal;
 pub const TURN_TCP_FRAME_MAX: usize = 2048;
 /// 连接节点 TCP 的超时（turnTcpConnectTimeout）。
 pub const TURN_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// shim 轮询/读超时（turnTcpShimPoll）。
-pub const TURN_TCP_SHIM_POLL: Duration = Duration::from_millis(100);
 
 /// 本地回环 UDP shim 与节点 TCP 通道。
 pub struct TurnTcpChannel {
@@ -200,12 +198,6 @@ pub async fn turn_tcp_open(
 async fn write_frame(stream: &TcpStream, head: &[u8; 2], body: &[u8]) -> io::Result<()> {
     write_all(stream, head).await?;
     write_all(stream, body).await
-}
-
-/// 读满缓冲（Go turnTcpReadFull）。
-pub async fn turn_tcp_read_full(stream: &TcpStream, buf: &mut [u8]) -> io::Result<usize> {
-    read_full(stream, buf).await?;
-    Ok(buf.len())
 }
 
 /// 读满（readable + try_read：TcpStream 只有 &self，需靠就绪通知并发读写）。

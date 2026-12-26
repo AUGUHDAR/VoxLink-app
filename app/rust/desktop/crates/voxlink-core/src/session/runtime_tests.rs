@@ -289,7 +289,7 @@ async fn http_transport_uses_loopback_envelope() {
     assert_eq!(request_target, "/?route=%2Froom%2Fheartbeat");
     assert_eq!(
         map.get("user-agent").map(String::as_str),
-        Some("VoxLink-App/1.0.3")
+        Some("VoxLink-App/1.0.4")
     );
 }
 

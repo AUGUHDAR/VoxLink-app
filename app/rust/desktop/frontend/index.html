@@ -171,13 +171,14 @@
             <input type="text" class="input" id="create-name" placeholder="VoxLink Room" autocomplete="off">
           </div>
           <div class="field">
-            <label class="field-label" for="create-host-port" data-i18n="voxlink.app.create.local_port">本地 MC 端口</label>
+            <label class="field-label" for="create-host-port" data-i18n="voxlink.app.create.local_port">游戏端口</label>
             <div class="port-row" id="create-port-row">
               <input type="number" class="input" id="create-host-port" placeholder="25565" min="1024" max="65535" inputmode="numeric" autocomplete="off">
               <select class="select port-select hidden" id="create-port-select"></select>
               <button type="button" class="btn btn-ghost btn-sm" id="create-port-detect" data-i18n="voxlink.app.create.redetect">重新检测</button>
             </div>
-            <p class="form-hint" id="create-port-hint" data-i18n="voxlink.app.create.port_autohint">进入此页后会自动检测本机 MC 端口…</p>
+            <p class="form-hint" id="create-port-hint" data-i18n="voxlink.app.create.port_autohint">进入此页后会自动检测本机游戏端口…</p>
+            <div class="port-suggest hidden" id="create-port-suggest"></div>
             <p class="form-hint form-hint-error hidden" id="create-port-error"></p>
           </div>
         </div>
@@ -205,7 +206,7 @@
             <div class="field">
               <label class="field-label" for="create-version" data-i18n="voxlink.app.create.game_version_opt">游戏版本（可选）</label>
               <input type="text" class="input" id="create-version" placeholder="例如：1.21.1" data-i18n-placeholder="voxlink.app.create.version_ph" maxlength="16" autocomplete="off">
-              <p class="form-hint" data-i18n="voxlink.app.create.version_hint">填了才在游戏内大厅可见；不填则只在网页端与应用端可见</p>
+              <p class="form-hint" data-i18n="voxlink.app.create.version_hint">填写游戏版本后，模组端大厅才能看到这个房间（加载器可选）；不填仅网页端与应用端可见</p>
             </div>
             <div class="field">
               <label class="field-label" for="create-loader" data-i18n="voxlink.app.create.loader_opt">Mod 加载器（可选）</label>
@@ -599,7 +600,7 @@
           <div class="about-row">
             <div>
               <div class="field-label" data-i18n="voxlink.app.settings.about">关于 VoxLink</div>
-              <p class="form-hint" data-i18n="voxlink.app.settings.about_desc">VoxLink 应用端，为 Minecraft 联机而生的独立助手 qwq</p>
+              <p class="form-hint" data-i18n="voxlink.app.settings.about_desc">VoxLink 应用端：为 Minecraft 与其他联机游戏准备的联机助手</p>
             </div>
             <span class="pill pill-accent" id="settings-version">v1.1.9-beta</span>
           </div>
@@ -619,7 +620,7 @@
           <span class="upd-label" data-i18n="voxlink.app.update.current">当前</span>
           <span class="upd-ver" id="upd-current">1.0.2</span>
           <span class="upd-arrow">→</span>
-          <span class="upd-ver upd-new" id="upd-latest">1.0.3</span>
+          <span class="upd-ver upd-new" id="upd-latest">1.0.4</span>
         </div>
         <div class="upd-src" id="upd-src"></div>
         <div class="upd-notes" id="upd-notes"></div>

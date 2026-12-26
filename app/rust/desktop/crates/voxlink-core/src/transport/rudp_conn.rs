@@ -69,6 +69,11 @@ const RUDP_MUX_EARLY_EOF_MAX_CHAN: i32 = 7;
 /// mux 能力名（模组 CAP_RELAY_MUX_V1）。
 pub const RELAY_MUX_CAPABILITY: &str = "relayMuxV1";
 
+/// 常驻桥能力名（模组 CAP_RESIDENT_BRIDGE_V1）：
+/// 房主侧桥一条载具跨多条 MC 会话常驻；双方都声明时 TURN 承载也开 mux
+/// （会话边界 chan0 EOF 需要有带内通道能承载）。
+pub const RESIDENT_BRIDGE_CAPABILITY: &str = "residentBridgeV1";
+
 /// 心跳判死的关闭原因（模组 heartbeatTick 判死点）。
 pub const RUDP_REASON_ONE_WAY_DEAD: &str = "单向死: 心跳连续 5 拍零入站";
 
@@ -310,8 +315,8 @@ pub struct RudpConn {
     pub(crate) mux_enabled: AtomicBool,
 
     /// 主会话流（chan0）可复用：本地桥常驻场景下，对端关闭的只是"本次 MC 会话"，
-    /// 载具继续服务下一条连接。置位后 main_eof 在读侧消费一次即复位、不返回 0。
-    /// 默认关闭——非桥场景（中继转发腿等）的 EOF 语义与历史完全一致。
+    /// 载具继续服务下一条连接。置位后 chan0 EOF 按序报告一次 Ok(0)（会话边界），
+    /// 之后的字节属于下一条会话。默认关闭——EOF 即永久结束（历史语义，中继转发腿等）。
     reusable_main_stream: AtomicBool,
 
     last_current_port_recv: AtomicI64,
@@ -502,11 +507,6 @@ impl RudpConn {
         self.voice_handler.read().unwrap().clone()
     }
 
-    /// 引擎侧主动请求重启（triggerIceRestart 的公开外壳）。
-    pub fn request_ice_restart(&self) {
-        self.trigger_ice_restart();
-    }
-
     /// 通知引擎发起 ICE 重启（模组 triggerIceRestart）。
     fn trigger_ice_restart(&self) {
         if self.closed.is_closed() {
@@ -632,16 +632,6 @@ impl RudpConn {
         self.mux_enabled.load(SeqCst)
     }
 
-    /// 子通道的入向流（惰性建通道，模组 computeIfAbsent）。
-    pub fn get_substream_input(self: &Arc<Self>, chan: i32) -> Arc<RudpSubstream> {
-        self.substream(chan)
-    }
-
-    /// 子通道的出向流：写出的每个分片前缀 chan 字节。
-    pub fn get_substream_output(self: &Arc<Self>, chan: i32) -> Arc<RudpSubstream> {
-        self.substream(chan)
-    }
-
     /// 取/建子通道句柄。
     pub fn substream(self: &Arc<Self>, chan: i32) -> Arc<RudpSubstream> {
         self.recv
@@ -665,10 +655,14 @@ impl RudpConn {
         }
     }
 
-    /// 标记主会话流可复用（本地桥常驻）：对端关闭单次 MC 会话不再让读侧永久返回 0。
-    /// 必须在开始泵数据之前调用。
+    /// 标记主会话流可复用（本地桥常驻）：对端关闭单次 MC 会话只产生一次 Ok(0) 边界，
+    /// 读侧不会被永久关死，下一条会话的字节照常可读。必须在开始泵数据之前调用。
     pub fn enable_reusable_main_stream(&self) {
         self.reusable_main_stream.store(true, SeqCst);
+    }
+
+    pub fn reusable_main_stream(&self) -> bool {
+        self.reusable_main_stream.load(SeqCst)
     }
 
     /// 本端主动关闭子通道：发仅含 chan 字节的 1 字节载荷作 EOF（可靠 DATA）。
@@ -1294,10 +1288,14 @@ impl RudpConn {
         let chan = payload[0] as i32;
         if payload.len() == 1 {
             // 载荷只有 chan 字节 = 该子通道对端关闭（EOF）
-            if let Some(sc) = recv.sub_streams.get_mut(&chan) {
+            if chan == 0 {
+                // chan0 的 EOF = 对端结束了「本次 MC 会话」。边界必须和字节同序：
+                // 入队一个空块哨兵，排在它前面的字节先被读完，读侧随后拿到 Ok(0)。
+                // 复用模式（常驻桥）下读侧复位后继续消费哨兵之后的字节（下一条会话）；
+                // 非复用模式读完哨兵后 main_eof 置位，之后的读永远 Ok(0)——历史语义不变。
+                recv.chunks.push_back(Vec::new());
+            } else if let Some(sc) = recv.sub_streams.get_mut(&chan) {
                 sc.eof = true;
-            } else if chan == 0 {
-                recv.main_eof = true;
             } else if (1..=RUDP_MUX_EARLY_EOF_MAX_CHAN).contains(&chan) {
                 // F14 早到 EOF 落位：子通道还没注册也必须落位；>7 视为垃圾
                 recv.sub_streams.entry(chan).or_default().eof = true;
@@ -1664,6 +1662,20 @@ impl RudpConn {
             {
                 let mut recv = self.recv.lock().unwrap();
                 if let Some(chunk) = recv.chunks.front().cloned() {
+                    if chunk.is_empty() {
+                        // chan0 EOF 哨兵：对端结束了「本次 MC 会话」（按到达顺序）。
+                        recv.chunks.pop_front();
+                        if recv.buffered > 0 {
+                            recv.buffered -= 1;
+                        }
+                        if !self.reusable_main_stream.load(SeqCst) {
+                            // 非复用场景维持历史语义：EOF 即永久结束。
+                            recv.main_eof = true;
+                        }
+                        // 复用场景（常驻桥）：只报告这一次会话边界，下一条会话的字节
+                        // 仍在队列/后续 DATA 里，下一次 read 照常消费。
+                        return Ok(0);
+                    }
                     let n = buf.len().min(chunk.len());
                     buf[..n].copy_from_slice(&chunk[..n]);
                     if n == chunk.len() {
@@ -1682,16 +1694,8 @@ impl RudpConn {
                     return Ok(0);
                 }
                 if eof {
-                    // 主会话流（chan0）复用：本地桥常驻时，对端关闭的只是"本次 MC 会话"，
-                    // 载具本身仍活着，桥要能接下一条 MC 连接。EOF 消费一次即复位，
-                    // 继续等下一条会话的首包；非复用场景维持历史语义（EOF 即结束）。
-                    if self.reusable_main_stream.load(SeqCst) {
-                        if let Ok(mut recv) = self.recv.lock() {
-                            recv.main_eof = false;
-                        }
-                    } else {
-                        return Ok(0);
-                    }
+                    // 仅非复用模式下 chan0 边界消费后置位：永久 EOF（历史语义）。
+                    return Ok(0);
                 }
             }
             let aborted = async {
@@ -1721,10 +1725,6 @@ pub struct RudpSubstream {
 }
 
 impl RudpSubstream {
-    pub fn chan_id(&self) -> i32 {
-        self.chan
-    }
-
     /// 阻塞读：队列有字节先排干，之后由 eof/传输终止给出 Ok(0)。
     pub async fn read(&self, buf: &mut [u8]) -> Result<usize, RudpError> {
         self.read_abort(buf, None).await
@@ -2715,6 +2715,73 @@ mod tests {
         read_expect(&b, b"after").await;
         a.close().unwrap();
         b.close().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mux_chan0_eof_is_ordered_and_reusable_mid_stream() {
+        #[allow(clippy::await_holding_lock)]
+        let _serial = crate::loopback_test_lock().await;
+        let sa = bind_local().await;
+        let sb = bind_local().await;
+        let sa_addr = sock_addr(&sa);
+        let sb_addr = sock_addr(&sb);
+        let a = RudpConn::new(sa, Some(sb_addr));
+        let b = RudpConn::new(sb, Some(sa_addr));
+        a.enable_mux();
+        b.enable_mux();
+        b.enable_reusable_main_stream();
+        a.start();
+        b.start();
+
+        // 同一条载具上排：数据 A → 会话边界 → 下一条会话数据 B
+        a.write(b"aaa").await.unwrap();
+        a.close_substream(0);
+        a.write(b"bbb").await.unwrap();
+
+        let mut buf = [0u8; 64];
+        let n = tokio::time::timeout(Duration::from_secs(5), b.read(&mut buf))
+            .await
+            .expect("首段读超时")
+            .unwrap();
+        assert_eq!(&buf[..n], b"aaa", "边界之前的字节必须先读到");
+        let n = tokio::time::timeout(Duration::from_secs(5), b.read(&mut buf))
+            .await
+            .expect("边界读超时")
+            .unwrap();
+        assert_eq!(n, 0, "chan0 EOF 必须按序报告为一次 0 字节边界");
+        let n = tokio::time::timeout(Duration::from_secs(5), b.read(&mut buf))
+            .await
+            .expect("下一会话读超时")
+            .unwrap();
+        assert_eq!(&buf[..n], b"bbb", "复用模式下边界之后字节必须可继续读");
+        assert!(b.is_connected(), "会话边界不得关闭载具");
+
+        // 非复用对端维持历史语义：EOF 之后永远 Ok(0)
+        let sc = bind_local().await;
+        let sd = bind_local().await;
+        let sc_addr = sock_addr(&sc);
+        let sd_addr = sock_addr(&sd);
+        let c = RudpConn::new(sc, Some(sd_addr));
+        let d = RudpConn::new(sd, Some(sc_addr));
+        c.enable_mux();
+        d.enable_mux();
+        c.start();
+        d.start();
+        c.close_substream(0);
+        let n = tokio::time::timeout(Duration::from_secs(5), d.read(&mut buf))
+            .await
+            .expect("非复用 EOF 读超时")
+            .unwrap();
+        assert_eq!(n, 0);
+        let n = tokio::time::timeout(Duration::from_millis(500), d.read(&mut buf))
+            .await
+            .expect("非复用 EOF 后应立即返回")
+            .unwrap();
+        assert_eq!(n, 0, "非复用模式 EOF 永久生效");
+        a.close().unwrap();
+        b.close().unwrap();
+        c.close().unwrap();
+        d.close().unwrap();
     }
 
     // ---- KEEPALIVE / PUNCH / RESTART / VOICE / DISCONNECT ----

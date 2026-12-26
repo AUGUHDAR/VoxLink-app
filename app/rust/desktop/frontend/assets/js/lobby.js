@@ -19,6 +19,7 @@
   };
 
   var els = {};
+  var fetchSeq = 0;
 
   function cacheEls() {
     els.grid = VL.$("#lobby-grid");
@@ -37,6 +38,10 @@
 
   /* ---------------- 分类 ---------------- */
   async function loadCategories() {
+    var createEl = VL.$("#create-category");
+    var hsEl = VL.$("#hs-category");
+    var createPicked = createEl ? createEl.value : "";
+    var hsPicked = hsEl ? hsEl.value : "";
     try {
       var data = await VL.api("GetCategories");
       // 后端 data 直接就是 {survival:"生存",...} 这样的 map（老代码误当成
@@ -62,10 +67,20 @@
     var opts = '<option value="">' + VL.t("voxlink.app.category.none", "未分类") + "</option>" +
       html.replace('<option value="">' + allCats + "</option>", "");
     var createEl = VL.$("#create-category");
-    if (createEl) createEl.innerHTML = opts + '<option value="__custom__">' +
-      VL.t("voxlink.app.category.custom_more", "自定义…") + "</option>";
+    if (createEl) {
+      createEl.innerHTML = opts + '<option value="__custom__">' +
+        VL.t("voxlink.app.category.custom_more", "自定义…") + "</option>";
+      if (createPicked && Array.prototype.some.call(createEl.options || [], function (o) { return o.value === createPicked; })) {
+        createEl.value = createPicked;
+      }
+    }
     var hsEl = VL.$("#hs-category");
-    if (hsEl) hsEl.innerHTML = opts;
+    if (hsEl) {
+      hsEl.innerHTML = opts;
+      if (hsPicked && Array.prototype.some.call(hsEl.options || [], function (o) { return o.value === hsPicked; })) {
+        hsEl.value = hsPicked;
+      }
+    }
     if (VL.onCategoriesLoaded) VL.onCategoriesLoaded();
   }
 
@@ -97,6 +112,10 @@
     setOptionLabel(createEl, "", "voxlink.app.category.none", "未分类");
     setOptionLabel(createEl, "__custom__", "voxlink.app.category.custom_more", "自定义…");
     setOptionLabel(VL.$("#hs-category"), "", "voxlink.app.category.none", "未分类");
+    if (els.version) {
+      els.version.placeholder = VL.t("voxlink.app.lobby.version_ph", "版本");
+      els.version.title = VL.t("voxlink.app.lobby.version_title", "按 Minecraft 版本筛选，输 1.20 可命中 1.20.1");
+    }
   }
 
   /* ---------------- 房间列表 ---------------- */
@@ -200,6 +219,7 @@
     var rv = String(roomVersion == null ? "" : roomVersion).trim().toLowerCase();
     var q = query.trim().toLowerCase();
     if (!q) return true;
+    if (q === VERSION_NONE) return rv === "" || rv === "unknown";
     return rv === q || rv.indexOf(q + ".") === 0;
   }
 
@@ -269,6 +289,7 @@
   }
 
   async function fetchRooms() {
+    var seq = ++fetchSeq;
     state.loading = true;
     render();
     try {
@@ -280,11 +301,13 @@
         source: state.source,
         search: state.search
       }));
+      if (seq !== fetchSeq) return;
       state.rooms = (data && data.rooms) || [];
       state.total = (data && data.total) || 0;
       var totalPages = Math.max(1, Math.ceil(state.total / state.size));
       if (state.page > totalPages) { state.page = totalPages; return fetchRooms(); }
     } catch (e) {
+      if (seq !== fetchSeq) return;
       state.rooms = [];
       state.total = 0;
       VL.toast(VL.errText(e), "error");

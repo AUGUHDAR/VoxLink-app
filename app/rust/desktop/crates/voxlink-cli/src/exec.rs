@@ -11,7 +11,6 @@ use voxlink_core::{Envelope, ErrorCode};
 
 use crate::commands::{self, Command};
 use crate::modsync;
-use crate::output;
 
 /// 一次命令调用所需的应用态。
 pub struct App {
@@ -301,9 +300,4 @@ pub fn settings_input(raw: &str) -> Result<ModSyncSettingsInput, Envelope> {
         return Err(invalid("参数解析失败: 非法 JSON".to_string()));
     };
     ModSyncSettingsInput::from_json(value).map_err(call_error)
-}
-
-/// NDJSON 事件出口。
-pub fn sink(live: bool) -> output::NdjsonSink {
-    output::NdjsonSink::new(live)
 }

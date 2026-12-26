@@ -1,7 +1,8 @@
 //! 会话全链路集成测试：本地 mock 服务端，验证建房/心跳/信令/离房。
 
 use crate::api::ApiClient;
-use crate::events::{ConnState, EventBus};
+use crate::events::{ConnState, ConnStatus, EventBus};
+use crate::session::runtime::HeartbeatReply;
 use crate::session::{
     CreateRoomRequest, JoinRoomRequest, Role, SessionCoordinator, SessionPhase, SessionServices,
 };
@@ -200,7 +201,7 @@ fn create_routes() -> HashMap<String, Value> {
 
 /// 动态占一个空闲端口，避免并行测试抢固定端口。
 struct PortProbe {
-    listener: tokio::net::TcpListener,
+    _listener: tokio::net::TcpListener,
     port: u16,
 }
 
@@ -210,7 +211,10 @@ impl PortProbe {
             .await
             .expect("必须能绑定空闲端口");
         let port = listener.local_addr().unwrap().port();
-        Self { listener, port }
+        Self {
+            _listener: listener,
+            port,
+        }
     }
 }
 
@@ -257,6 +261,7 @@ async fn create_room_sends_go_wire_body_and_enters_hosting() {
     assert_eq!(wire["state"], "hosting");
     assert_eq!(wire["room"]["code"], "ABC234");
     assert_eq!(wire["room"]["isHost"], true);
+    assert_eq!(wire["room"]["visible"], true, "建房快照必须带上大厅可见性");
     assert_eq!(wire["room"]["hostIpv6"], "2001:db8::1");
     assert_eq!(wire["room"]["fedHost"], "relay.example");
     assert_eq!(wire["room"]["fedToken"], "fed-token");
@@ -471,7 +476,10 @@ async fn join_room_retries_transient_then_succeeds() {
     assert_eq!(wire["state"], "in_room");
     assert_eq!(wire["room"]["code"], "ABC234", "房码必须大写归一");
     assert_eq!(wire["room"]["isHost"], false);
-    assert_eq!(wire["room"]["clientType"], "app");
+    // 服务端没回 clientType 时必须留空，不能替它编 "app"：
+    // 房主可能是模组房，硬写 "app" 会让房间页显示"对方为应用端房间"、
+    // 连接失败时按"其他游戏"给错误提示（2026-12-18 实测踩到）。
+    assert_eq!(wire["room"]["clientType"], "");
 
     // join 请求体：大小写归一、幂等键为 32 位 hex、无密码键。
     let join = server
@@ -629,19 +637,21 @@ async fn send_room_update_only_forwards_allowed_fields() {
     let mut routes = create_routes();
     routes.insert(
         "/room/update".to_owned(),
-        json!({"success": true, "data": {}}),
+        json!({"success": true, "data": {"name": "新名", "nameApproved": true}}),
     );
     let server = MockServer::start(routes);
-    let services = services(&server.base_url, EventBus::default());
+    let events = EventBus::default();
+    let services = services(&server.base_url, events.clone());
     let coordinator = SessionCoordinator::new();
     coordinator
         .create_room(create_request(probe.port), &services)
         .await
         .expect("建房应成功");
+    let mut receiver = events.subscribe();
 
     coordinator
         .send_room_update(
-            json!({"name": "新名", "maxPlayers": 99, "authType": "token", "visible": false}),
+            json!({"name": "新名", "maxPlayers": 99, "authType": "token", "visible": false, "category": "Tech"}),
             &services,
         )
         .await
@@ -659,8 +669,152 @@ async fn send_room_update_only_forwards_allowed_fields() {
     assert!(update.get("maxPlayers").is_none(), "maxPlayers 必须丢弃");
     assert!(update.get("authType").is_none(), "authType 必须丢弃");
 
+    // 更新成功后本地快照必须同步，GUI / 悬浮窗轮询才能读到新值。
+    let room = coordinator.snapshot().room.expect("仍在房里").0;
+    assert_eq!(room["name"], "新名");
+    assert_eq!(room["visible"], false);
+    assert_eq!(room["category"], "tech");
+    assert_eq!(room["nameApproved"], true);
+
+    let mut saw_state = false;
+    while let Ok(event) = receiver.try_recv() {
+        if event.event == "session:state"
+            && event.data["room"]["name"] == "新名"
+            && event.data["room"]["visible"] == false
+        {
+            saw_state = true;
+        }
+    }
+    assert!(saw_state, "房间更新后必须广播 session:state");
+
     let _ = coordinator.leave_room(&services).await;
     drop(probe);
+}
+
+#[tokio::test]
+async fn leave_room_clears_conn_state_for_next_session() {
+    let probe = PortProbe::start().await;
+    let server = MockServer::start(create_routes());
+    let events = EventBus::default();
+    let services = services(&server.base_url, events.clone());
+    let coordinator = SessionCoordinator::new();
+    coordinator
+        .create_room(create_request(probe.port), &services)
+        .await
+        .expect("建房应成功");
+    coordinator.set_conn_state(
+        ConnState {
+            phase: "p2p".to_owned(),
+            status: ConnStatus::Success,
+            address: "127.0.0.1:25565".to_owned(),
+            detail: String::new(),
+            nat: None,
+            progress: None,
+        },
+        &services,
+    );
+    let mut receiver = events.subscribe();
+    coordinator.leave_room(&services).await;
+    assert_eq!(
+        services.conn_state.read().unwrap().status,
+        ConnStatus::Idle,
+        "离房后连接态必须归零"
+    );
+    assert!(services.conn_state.read().unwrap().address.is_empty());
+    let mut saw_conn_idle = false;
+    while let Ok(event) = receiver.try_recv() {
+        if event.event == "conn:state" && event.data["status"] == "idle" {
+            saw_conn_idle = true;
+        }
+    }
+    assert!(saw_conn_idle, "离房必须广播 conn:state=idle");
+    drop(probe);
+}
+
+#[test]
+fn heartbeat_room_fields_update_snapshot_and_broadcast() {
+    let events = EventBus::default();
+    let coordinator = SessionCoordinator::new();
+    let session_id = coordinator.set_active(
+        Role::Host,
+        "ABC234".to_owned(),
+        "token".to_owned(),
+        json!({"code":"ABC234","name":"旧名","isHost":true,"currentPlayers":1}),
+    );
+    let mut receiver = events.subscribe();
+
+    let reply = HeartbeatReply {
+        current_players: Some(3),
+        name: Some("新名".to_owned()),
+        name_moderation_status: Some("approved".to_owned()),
+        name_moderation_reason: None,
+        name_approved: Some(true),
+        heartbeat_interval: Some(5),
+        topology: None,
+    };
+    coordinator.apply_heartbeat_room(session_id, &reply, &events);
+
+    let room = coordinator.snapshot().room.expect("房间仍在").0;
+    assert_eq!(room["name"], "新名");
+    assert_eq!(room["currentPlayers"], 3);
+    assert_eq!(room["nameApproved"], true);
+    assert_eq!(room["nameModerationStatus"], "approved");
+    let event = receiver.try_recv().expect("必须广播 session:state");
+    assert_eq!(event.event, "session:state");
+    assert_eq!(event.data["room"]["name"], "新名");
+    assert_eq!(event.data["room"]["currentPlayers"], 3);
+
+    // 审核占位名不得覆盖已经确认的好名字。
+    let pending = HeartbeatReply {
+        name: Some("name_pending_review".to_owned()),
+        ..HeartbeatReply::default()
+    };
+    coordinator.apply_heartbeat_room(session_id, &pending, &events);
+    let room = coordinator.snapshot().room.expect("房间仍在").0;
+    assert_eq!(room["name"], "新名");
+    assert!(receiver.try_recv().is_err(), "无变化不应重复广播");
+}
+
+#[tokio::test]
+async fn fatal_cleanup_clears_snapshot_and_conn_state() {
+    let events = EventBus::default();
+    let services = services("http://127.0.0.1:9", events.clone());
+    let coordinator = SessionCoordinator::new();
+    let session_id = coordinator.set_active(
+        Role::Guest,
+        "ABC234".to_owned(),
+        "token".to_owned(),
+        json!({"code":"ABC234","name":"测试房","isHost":false}),
+    );
+    coordinator.set_conn_state(
+        ConnState {
+            phase: "p2p".to_owned(),
+            status: ConnStatus::Success,
+            address: "127.0.0.1:25565".to_owned(),
+            detail: String::new(),
+            nat: None,
+            progress: None,
+        },
+        &services,
+    );
+    let mut receiver = events.subscribe();
+    coordinator.cleanup_fatal_session(session_id, &services.events, &services.conn_state);
+
+    assert_eq!(coordinator.snapshot().phase, SessionPhase::Idle);
+    assert!(coordinator.snapshot().room.is_none());
+    assert_eq!(services.conn_state.read().unwrap().status, ConnStatus::Idle);
+    let mut saw_conn_idle = false;
+    let mut saw_idle = false;
+    while let Ok(event) = receiver.try_recv() {
+        if event.event == "conn:state" && event.data["status"] == "idle" {
+            saw_conn_idle = true;
+        }
+        if event.event == "session:state" && event.data["state"] == "idle" {
+            saw_idle = true;
+        }
+    }
+    assert!(saw_conn_idle, "判死清理必须广播 conn:state=idle");
+    assert!(saw_idle, "判死清理必须补发 session:state=idle");
 }
 
 #[tokio::test]

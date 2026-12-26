@@ -55,7 +55,6 @@ impl ServiceState {
         let topology = crate::overlay::topology::TopologyClient::new(
             ApiClient::new(),
             lobby.base_url.clone(),
-            events.clone(),
             Arc::new(move |level, message| {
                 topology_log_events.emit(
                     "net:log",
@@ -119,6 +118,8 @@ impl ServiceState {
             "overlayAuthV1".to_owned(),
             "stdTurnV1".to_owned(),
             "relayMuxV1".to_owned(),
+            // 常驻桥：房主侧一条载具跨多条 MC 会话常驻；双方声明时 TURN 承载也开 mux。
+            crate::transport::RESIDENT_BRIDGE_CAPABILITY.to_owned(),
             // 房主提早就绪：房客在 punch_info 里带 caps，房主收到就分批下发
             // holepunch_mapped（more=true），不必等完整多 socket STUN 扫完。
             crate::relay::trickle::CAP_HOST_TRICKLE_V1.to_owned(),

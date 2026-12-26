@@ -1,11 +1,11 @@
 use serde_json::Value;
+#[cfg(test)]
 use std::collections::HashMap;
 
 use crate::modsync::entry::{jarr, jnum64, jstr, ModSyncEntry};
 use crate::modsync::modrinth::{client, encode, headers};
 
 pub const CF_MIRROR: &str = "https://mod.mcimirror.top/curseforge/v1";
-pub const CF_MIRROR_PREFIX_URL: &str = "https://mod.mcimirror.top";
 pub const CF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 
 pub async fn cf_search(
@@ -244,6 +244,7 @@ pub fn cf_mod_id(mod_object: &Value) -> Option<i64> {
     jstr(mod_object, "id").parse::<i64>().ok()
 }
 
+#[cfg(test)]
 pub fn cf_map_from_ids(file_id: i64, file_name: &str, file_length: i64) -> HashMap<String, Value> {
     HashMap::from([
         ("fileId".into(), Value::from(file_id)),

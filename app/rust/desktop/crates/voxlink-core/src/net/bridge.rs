@@ -6,7 +6,7 @@
 //! - 中继转发 v2：只做流↔流搬运，子通道腿不动父传输。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU16, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -147,6 +147,16 @@ impl BridgeStream {
         }
     }
 
+    /// 这条腿能否跨多条 MC 会话复用：整传输腿 + 已 mux。
+    /// 只有 mux 能表达会话边界（chan0 的 1 字节 EOF），没有它"本次会话结束"无从通知对端，
+    /// 一条腿只能服务一次会话（历史形态）。子通道腿（被中继会话）天生一次性。
+    pub fn reusable_sessions(&self) -> bool {
+        match self {
+            Self::Whole(conn) => conn.is_mux_enabled(),
+            Self::Mux { .. } => false,
+        }
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Whole(a), Self::Whole(b)) => Arc::ptr_eq(a, b),
@@ -248,6 +258,41 @@ pub fn reset_joiner_downlink() {
     JOINER_DOWNLINK_SEEN.store(false, SeqCst);
 }
 
+// ---- 单条 MC 连接的存活探针 ----
+// 房主侧（模组 P2PBridge 的 legacy 载具）是"一条传输只承载一条 MC 会话"：
+// 列表 ping 结束就会把那条腿带走。本地桥常驻后，玩家点"加入"是第二条连接，
+// 它必须能触发一次新的承载协商，否则永远等不到下行。这里按连接记录
+// 起点与首次下行时刻，供引擎的零下行看门狗判定"这条连接是不是死的"。
+
+static JOINER_CONN_START_MS: AtomicI64 = AtomicI64::new(0);
+static JOINER_CONN_DOWN_MS: AtomicI64 = AtomicI64::new(0);
+/// 本地映射端口（跨重建粘住）。
+static LAST_JOINER_PORT: AtomicU16 = AtomicU16::new(0);
+
+pub fn joiner_conn_started_ms() -> i64 {
+    JOINER_CONN_START_MS.load(SeqCst)
+}
+
+pub fn joiner_conn_down_ms() -> i64 {
+    JOINER_CONN_DOWN_MS.load(SeqCst)
+}
+
+/// 新 MC 连接接入：清零本条连接的下行标记。
+pub fn note_joiner_conn_start() {
+    JOINER_CONN_START_MS.store(now_ms(), SeqCst);
+    JOINER_CONN_DOWN_MS.store(0, SeqCst);
+}
+
+pub fn note_joiner_conn_down() {
+    JOINER_CONN_DOWN_MS.store(now_ms(), SeqCst);
+}
+
+/// 供看门狗在重建承载后复位，避免同一条连接反复触发。
+pub fn reset_joiner_conn_probe() {
+    JOINER_CONN_START_MS.store(0, SeqCst);
+    JOINER_CONN_DOWN_MS.store(0, SeqCst);
+}
+
 // ---- 桥级日志 ----
 
 static JOINER_LOG: OnceLock<Mutex<Option<LogFn>>> = OnceLock::new();
@@ -258,8 +303,24 @@ pub fn set_joiner_bridge_log(f: Option<LogFn>) {
     }
 }
 
+/// 桥日志的第二出口：直接落盘，不依赖引擎是否绑定了会话。
+/// 排查"第二条连接为什么挂"的时候，日志必须先看得见。
+static BRIDGE_FILE_LOG: OnceLock<Mutex<Option<Arc<dyn Fn(&str, &str) + Send + Sync>>>> =
+    OnceLock::new();
+
+pub fn set_bridge_file_log(f: Option<Arc<dyn Fn(&str, &str) + Send + Sync>>) {
+    if let Ok(mut slot) = BRIDGE_FILE_LOG.get_or_init(|| Mutex::new(None)).lock() {
+        *slot = f;
+    }
+}
+
 fn joiner_log(level: &str, msg: &str) {
     if let Ok(slot) = JOINER_LOG.get_or_init(|| Mutex::new(None)).lock() {
+        if let Some(f) = slot.as_ref() {
+            f(level, msg);
+        }
+    }
+    if let Ok(slot) = BRIDGE_FILE_LOG.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(f) = slot.as_ref() {
             f(level, msg);
         }
@@ -274,6 +335,8 @@ struct JoinerState {
     /// notifyAll 形态：版本号自增
     wake: watch::Sender<u64>,
     carrier: Mutex<Option<Arc<RudpConn>>>,
+    /// 这条腿是否已经被一条 MC 会话用掉（房主侧一条腿只承载一条会话）。
+    carrier_consumed: AtomicBool,
     pump_paused: AtomicBool,
     session_alive: AtomicBool,
     server_present: AtomicBool,
@@ -289,6 +352,7 @@ impl JoinerState {
             monitor: tokio::sync::Mutex::new(()),
             wake,
             carrier: Mutex::new(None),
+            carrier_consumed: AtomicBool::new(false),
             pump_paused: AtomicBool::new(false),
             session_alive: AtomicBool::new(false),
             server_present: AtomicBool::new(false),
@@ -320,6 +384,8 @@ impl JoinerState {
     }
 
     fn set_carrier(&self, conn: Option<Arc<RudpConn>>) {
+        // 新腿到位 = 又能承载一条新会话了。
+        self.carrier_consumed.store(false, SeqCst);
         *self.carrier.lock().unwrap() = conn;
     }
 
@@ -331,6 +397,31 @@ impl JoinerState {
 fn joiner_state() -> &'static JoinerState {
     static STATE: OnceLock<JoinerState> = OnceLock::new();
     STATE.get_or_init(JoinerState::new)
+}
+
+/// 房主声明了常驻桥能力（residentBridgeV1）：由引擎在每次建/换 guest 桥前同步。
+/// 只有它声明了，单条 MC 会话结束后载具才值得留着——旧房主收到 chan0 EOF 会把整条腿拆掉。
+static HOST_RESIDENT_CAPABLE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_host_resident_capable(capable: bool) {
+    HOST_RESIDENT_CAPABLE.store(capable, SeqCst);
+}
+
+/// 当前常驻腿是否可跨多条 MC 会话复用：房主支持常驻桥 + 载具 mux 已开且仍连着。
+fn carrier_resident_ok() -> bool {
+    if !HOST_RESIDENT_CAPABLE.load(SeqCst) {
+        return false;
+    }
+    match joiner_state().carrier() {
+        Some(carrier) => carrier.is_connected() && carrier.is_mux_enabled(),
+        None => false,
+    }
+}
+
+/// 同一载具同一时刻只能跑一条 MC 会话：并发 accept 下，登录连接在这里排队。
+pub(crate) fn joiner_session_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 /// joiner 桥当前承载（无桥 = None）。
@@ -361,6 +452,7 @@ pub fn stop_joiner_session() {
 /// 复位全部热切全局态（用例间互不污染）。
 pub fn reset_joiner_state() {
     let state = joiner_state();
+    HOST_RESIDENT_CAPABLE.store(false, SeqCst);
     state.pump_paused.store(false, SeqCst);
     state.session_alive.store(false, SeqCst);
     state.server_present.store(false, SeqCst);
@@ -421,11 +513,6 @@ impl TcpBridge {
 
     pub fn is_stopped(&self) -> bool {
         self.stop.is_closed()
-    }
-
-    /// 是否走 joiner 热切纪律。
-    pub fn is_joiner(&self) -> bool {
-        self.joiner
     }
 
     fn touch(&self) {
@@ -491,10 +578,13 @@ impl TcpBridge {
             if !bridge.joiner_carrier_current(&hook_carrier) {
                 return;
             }
-            if bridge.pump_live.load(SeqCst) && reason != "closed" {
-                return;
-            }
-            bridge.stop();
+            // joiner 桥常驻：载具关闭只代表"这条腿没了"，监听与端口必须留着。
+            // 旧形态在这里 stop()，等于把刚建好的本地端口一起带走（玩家再也连不上）。
+            // 会话级自愈由引擎的"本连接零下行"看门狗负责：换新载具后热切回来。
+            joiner_log(
+                "warn",
+                &format!("joiner carrier closed: {reason} (local bridge kept)"),
+            );
         })));
     }
 
@@ -572,27 +662,59 @@ impl TcpBridge {
     }
 
     /// joiner 泵：热切纪律版双向搬运（PB:1123-1127）。
+    async fn pump_prefixed(self: &Arc<Self>, conn: TcpStream, prefix: Vec<u8>) {
+        if self.joiner {
+            self.pump_joiner_prefixed(conn, prefix).await;
+            return;
+        }
+        self.pump(conn).await;
+    }
+
     async fn pump_joiner(self: &Arc<Self>, conn: TcpStream) {
+        self.pump_joiner_prefixed(conn, Vec::new()).await;
+    }
+
+    async fn pump_joiner_prefixed(self: &Arc<Self>, conn: TcpStream, prefix: Vec<u8>) {
         let (reader, writer) = conn.into_split();
         let stop = Arc::clone(&self.stop);
         self.pump_live.store(true, SeqCst);
-        let up = {
+        note_joiner_conn_start();
+        let mut up = {
             let bridge = Arc::clone(self);
             let stop = Arc::clone(&stop);
-            tokio::spawn(async move { bridge.joiner_uplink(reader, stop).await })
+            tokio::spawn(async move {
+                if !prefix.is_empty() {
+                    bridge.touch();
+                    bridge.journal_uplink_if_current(&prefix[..]);
+                    if !bridge.joiner_write(&prefix[..], &stop).await {
+                        return;
+                    }
+                }
+                bridge.joiner_uplink(reader, stop).await
+            })
         };
-        let down = {
+        let mut down = {
             let bridge = Arc::clone(self);
             let stop = Arc::clone(&stop);
             tokio::spawn(async move { bridge.joiner_downlink(writer, stop).await })
         };
         tokio::select! {
-            _ = up => {}
-            _ = down => {}
+            _ = &mut up => {}
+            _ = &mut down => {}
         }
+        // 任一方向收尾即本次 MC 会话结束。另一方向必须立刻停掉并等它退出——
+        // 旧形态不 abort：MC 先关时 downlink 继续挂在载具上读字节，下一条会话
+        // 一开跑它会把新会话的首包抢走写进已经断掉的旧连接。
         // 收尾同模组 finally：writer（OwnedWriteHalf）drop 自带 shutdown() 发 FIN，
         // 等价模组 mcSocket.shutdownOutput()；MC 先收到优雅 FIN 而不是 RST。
-        //
+        if !up.is_finished() {
+            up.abort();
+            let _ = up.await;
+        }
+        if !down.is_finished() {
+            down.abort();
+            let _ = down.await;
+        }
         // 此处**不再 stop 桥**：单条 MC 连接结束（列表 ping、退出世界、重连）只是本次会话
         // 收尾，监听端口与登记必须留到下一条连接/会话真正结束。历史形态在这里 stop()，
         // 与 accept 循环只跑一轮叠加，导致端口在第一次连接后彻底消失。
@@ -760,6 +882,7 @@ impl TcpBridge {
             carrier_dead_since = 0;
             if self.is_current_joiner_bridge() {
                 mark_joiner_downlink();
+                note_joiner_conn_down();
             }
             self.touch();
             if writer.write_all(&buf[..count]).await.is_err() {
@@ -869,12 +992,140 @@ fn unregister_joiner_bridge(bridge: &Arc<TcpBridge>) {
 ///
 /// 串行 accept 是复用的前提：同一载具同一时刻只能有一条 MC 会话的字节在流上，
 /// 两条会话握手字节交错会直接损坏协议（因此这里不做并发 accept）。
+/// 登录连接等载具的就绪窗口：MC 客户端登录超时约 30s，留一点余量。
+pub const GUEST_CARRIER_WAIT_MS: i64 = 25000;
+/// 等待期间请求重建的最小间隔（引擎侧另有冷却）。
+const GUEST_REBUILD_REQUEST_GAP_MS: i64 = 8000;
+
+fn rebuild_hook() -> &'static Mutex<Option<Arc<dyn Fn() + Send + Sync>>> {
+    static SLOT: OnceLock<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// 注册"重建承载"回调：本地桥需要一条新腿时用它去驱动 TURN/打洞重建。
+pub fn set_carrier_rebuild_hook(hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+    *rebuild_hook().lock().unwrap() = hook;
+}
+
+fn request_carrier_rebuild() {
+    let hook = rebuild_hook().lock().unwrap().clone();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// 上一次给玩家看的本地映射端口（直连桥也共用，保证换承载不变地址）。
+pub fn sticky_guest_port() -> u16 {
+    LAST_JOINER_PORT.load(SeqCst)
+}
+
+pub fn remember_guest_port(port: u16) {
+    LAST_JOINER_PORT.store(port, SeqCst);
+}
+
+fn carrier_ready() -> bool {
+    let state = joiner_state();
+    if state.carrier_consumed.load(SeqCst) {
+        return false;
+    }
+    match state.carrier() {
+        Some(carrier) => carrier.is_connected(),
+        None => false,
+    }
+}
+
+/// 一条 MC 会话用掉了这条腿：房主侧一条腿只服务一条会话，必须换新的。
+fn mark_carrier_consumed() {
+    joiner_state().carrier_consumed.store(true, SeqCst);
+}
+
+/// 载具是否可用；不可用就催一条新的。返回是否已就绪。
+fn ensure_carrier() -> bool {
+    if carrier_ready() {
+        return true;
+    }
+    request_carrier_rebuild();
+    false
+}
+
+/// 登录连接专用：等一条可用载具，超时返回 false。
+async fn wait_carrier_ready(timeout_ms: i64) -> bool {
+    let started = now_ms();
+    let mut last_request = 0i64;
+    loop {
+        if carrier_ready() {
+            return true;
+        }
+        let now = now_ms();
+        if now - last_request >= GUEST_REBUILD_REQUEST_GAP_MS {
+            last_request = now;
+            request_carrier_rebuild();
+        }
+        if now - started > timeout_ms {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn resident_guest_bridge() -> &'static Mutex<Option<Arc<TcpBridge>>> {
+    static SLOT: OnceLock<Mutex<Option<Arc<TcpBridge>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// 会话真正结束（退房/退出）时收掉常驻监听：端口与登记一起释放。
+pub fn stop_guest_bridge() {
+    let bridge = resident_guest_bridge().lock().unwrap().take();
+    if let Some(bridge) = bridge {
+        bridge.stop();
+    }
+    stop_joiner_session();
+}
+
+/// 直连 TCP 桥接管本地端口前，停掉旧常驻桥（UDP/TURN）让监听释放。
+pub fn stop_resident_guest_bridge() {
+    let bridge = resident_guest_bridge().lock().unwrap().take();
+    if let Some(bridge) = bridge {
+        bridge.stop();
+    }
+}
+
 pub async fn start_guest_bridge(
     rc: Arc<RudpConn>,
     down_cb: Option<DownCb>,
 ) -> std::io::Result<(std::net::SocketAddr, Arc<TcpBridge>)> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    // 端口粘性：映射端口一旦给过玩家就不能变。旧形态每次 bind(0) 都换新端口，
+    // 传输判死/换道重建后玩家手里那条地址立刻失效（陶瓦是固定端口映射）。
+    // 先停旧常驻桥再 bind：旧 accept 任务还握着监听时直接 bind 会失败，
+    // 旧实现因此静默落到随机端口，玩家手里的端口被悄悄换掉。
+    let preferred = LAST_JOINER_PORT.load(SeqCst);
+    let previous = resident_guest_bridge().lock().unwrap().take();
+    if let Some(previous) = previous {
+        previous.stop();
+    }
+    let listener = if preferred != 0 {
+        let mut bound = None;
+        for attempt in 0..40 {
+            match TcpListener::bind(("127.0.0.1", preferred)).await {
+                Ok(listener) => {
+                    bound = Some(listener);
+                    break;
+                }
+                Err(_) if attempt < 39 => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(_) => {}
+            }
+        }
+        match bound {
+            Some(listener) => listener,
+            None => TcpListener::bind(("127.0.0.1", 0)).await?,
+        }
+    } else {
+        TcpListener::bind(("127.0.0.1", 0)).await?
+    };
     let address = listener.local_addr()?;
+    LAST_JOINER_PORT.store(address.port(), SeqCst);
     // 桥常驻 = 载具要跨多条 MC 连接复用：单次会话的 EOF 不能把读侧永久关死。
     rc.enable_reusable_main_stream();
     let bridge = TcpBridge::build(
@@ -885,6 +1136,7 @@ pub async fn start_guest_bridge(
     );
     bridge.install_carrier_hook(&rc);
     register_joiner_bridge(&bridge, address.port() as i32, Arc::clone(&rc));
+    *resident_guest_bridge().lock().unwrap() = Some(Arc::clone(&bridge));
 
     let accept_bridge = Arc::clone(&bridge);
     tokio::spawn(async move {
@@ -899,13 +1151,93 @@ pub async fn start_guest_bridge(
                 return;
             };
             let _ = conn.set_nodelay(true);
-            // 本连接走完（MC 断开 / 单次 ping 结束）后回到循环，桥与端口继续存活。
-            accept_bridge.pump(conn).await;
-            // 单条 MC 连接结束 ≠ 会话结束：不动 stop、不注销登记，直接接下一条。
-            joiner_log("info", "MC 连接结束，本地桥保持常驻等待下一条连接");
+            // 每条连接独立任务：列表 ping 与登录可能并发（玩家开着服务器列表就点加入），
+            // 旧形态串行 await 会让后一条连接挂在 backlog 里一字节都收不到。
+            let conn_bridge = Arc::clone(&accept_bridge);
+            tokio::spawn(async move {
+                serve_joiner_conn(conn_bridge, conn).await;
+            });
         }
     });
     Ok((address, bridge))
+}
+
+/// 单条 MC 连接的前置处理：
+/// - status 请求（next_state=1）→ 本地应答，**不消耗载具**，顺手预热一条新腿；
+/// - 登录（next_state=2）→ 等载具就绪后把首包补发进桥；
+/// - 非 MC 流量 → 保持旧行为，原样转给桥。
+async fn serve_joiner_conn(bridge: Arc<TcpBridge>, mut conn: TcpStream) {
+    let probe = crate::net::mc_status::peek_handshake(&mut conn).await;
+    joiner_log(
+        "info",
+        &format!(
+            "本地桥接新连接：{}",
+            match &probe {
+                crate::net::mc_status::Probe::Handshake {
+                    protocol,
+                    next_state,
+                    ..
+                } => format!("MC 握手 protocol={protocol} next_state={next_state}"),
+                crate::net::mc_status::Probe::Legacy => "老版 0xFE 探测".to_owned(),
+                crate::net::mc_status::Probe::Unknown { buffered } =>
+                    format!("非 MC 流量（已缓存 {} 字节，原样转发）", buffered.len()),
+            }
+        ),
+    );
+    match probe {
+        crate::net::mc_status::Probe::Handshake {
+            protocol,
+            next_state: 1,
+            ..
+        } => {
+            joiner_log(
+                "info",
+                "本地应答服务器列表 ping（不消耗载具），并预热下一条承载",
+            );
+            crate::net::mc_status::answer_status(&mut conn, protocol).await;
+            let _ = ensure_carrier();
+        }
+        crate::net::mc_status::Probe::Handshake {
+            next_state, raw, ..
+        } => {
+            joiner_log(
+                "info",
+                &format!("MC 登录连接到达（next_state={}），等待承载就绪", next_state),
+            );
+            // 同一载具同一时刻只能跑一条 MC 会话（两条会话字节交错会直接损坏协议）。
+            // accept 是每连接一个任务的并发形态，这里串行化登录会话：后来的连接排队等前一条收尾。
+            let _session = joiner_session_lock().lock().await;
+            if !wait_carrier_ready(GUEST_CARRIER_WAIT_MS).await {
+                joiner_log(
+                    "warn",
+                    "承载在等待窗口内未就绪，断开本条连接（请重试或换房间）",
+                );
+                return;
+            }
+            bridge.pump_prefixed(conn, raw).await;
+            if carrier_resident_ok() {
+                // 房主侧桥常驻（1.2.4+）：同一条载具直接接下一条 MC 连接，
+                // 不标耗尽、不申请重建——退出世界再进/断线重连零等待。
+                joiner_log(
+                    "info",
+                    "MC 连接结束，常驻腿继续服务下一条连接（不重建承载）",
+                );
+            } else {
+                // 旧房主（一条腿只服务一条会话）：这条会话收了就换新腿，
+                // 否则玩家退出世界再进（或断线重连）会打到一条已经死掉的腿上。
+                mark_carrier_consumed();
+                request_carrier_rebuild();
+                joiner_log("info", "MC 连接结束，本地桥保持常驻，已申请新承载");
+            }
+        }
+        crate::net::mc_status::Probe::Legacy => {
+            crate::net::mc_status::answer_legacy(&mut conn).await;
+        }
+        crate::net::mc_status::Probe::Unknown { buffered } => {
+            // 不是 MC 协议（或首包读失败）：把已经读掉的字节原样补回去再转发。
+            bridge.pump_prefixed(conn, buffered).await;
+        }
+    }
 }
 
 // ---- host lazy 桥 ----
@@ -944,12 +1276,12 @@ fn start_host_lazy_bridge_on_stream(
         loop {
             let count = match stream.read(&mut buf, None).await {
                 Ok(0) => {
-                    // 读到 EOF 有两种来源，处理方式完全不同：
-                    //  ① 对端结束了**本次 MC 会话**（列表 ping 结束 / 玩家退出世界）而承载还活着
-                    //     → 收尾本地 MC 连接，回到循环开头等下一段首包。这条中继/直连链路继续服务。
-                    //  ② 承载真的死了 → 收尾整条桥并回调 on_close。
-                    // 旧形态把两者都当②，于是列表 ping 直接把整条中继拆掉。
-                    if stream.alive() {
+                    // 读到 0 有三种来源，处理方式完全不同：
+                    //  ① 对端结束了**本次 MC 会话**（chan0 EOF 边界）而承载还活着
+                    //     → 回到循环开头等下一段首包（只对可复用的整传输腿成立）；
+                    //  ② 子通道腿（被中继会话）的 EOF：一条流只服务一次会话 → 收尾；
+                    //  ③ 承载真的死了 → 收尾整条桥并回调 on_close。
+                    if stream.reusable_sessions() && stream.alive() {
                         if let Some(f) = &logf {
                             f(
                                 "info",
@@ -992,59 +1324,113 @@ fn start_host_lazy_bridge_on_stream(
             let bridge = TcpBridge::build(stream.clone(), None, false, None);
             bridge.touch();
             let stop = Arc::clone(&bridge.stop);
-            let up = {
+            // 上行：本地 MC → 载具。返回码 1 = 本地 MC 关了（或写载具失败），0 = 被 stop。
+            let mut up = {
                 let bridge = Arc::clone(&bridge);
                 let stop = Arc::clone(&stop);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; BRIDGE_BUF_SIZE];
                     loop {
                         let count = tokio::select! {
-                            _ = stop.wait() => return,
+                            _ = stop.wait() => return 0u8,
                             result = reader.read(&mut buf) => match result {
                                 Ok(count) => count,
-                                Err(_) => return,
+                                Err(_) => return 1u8,
                             },
                         };
                         if count == 0 {
-                            return;
+                            return 1u8;
                         }
                         bridge.touch();
                         if bridge.stream.write(&buf[..count]).await.is_err() {
-                            return;
+                            return 1u8;
                         }
                     }
                 })
             };
-            let down = {
+            // 下行：载具 → 本地 MC。返回码 1 = 对端会话边界 (Ok(0))，2 = 传输错误，
+            // 3 = 本地 MC 写失败（MC 关了），0 = 被 stop。
+            let mut down = {
                 let bridge = Arc::clone(&bridge);
                 let stop = Arc::clone(&stop);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; BRIDGE_BUF_SIZE];
                     loop {
                         let count = match bridge.stream.read(&mut buf, Some(&stop)).await {
-                            Ok(0) | Err(_) => return,
+                            Ok(0) => return 1u8,
+                            Err(_) => return 2u8,
                             Ok(count) => count,
                         };
                         bridge.touch();
                         if writer.write_all(&buf[..count]).await.is_err() {
-                            return;
+                            return 3u8;
                         }
                         let _ = writer.flush().await;
                     }
                 })
             };
-            // 30s 零流量：拆桥回到等待下一段 DATA
-            let idle = bridge.watchdog_once().await;
+            // 三个收尾条件先到先算：上行结束 / 下行结束 / 30s 零流量。
+            // 旧形态只等 watchdog：MC 先关时上行早就结束了，桥却要干等 30s 才回到外层，
+            // 这期间载具上的新会话字节会被旧下行泵写进已经断掉的 MC 连接。
+            let mut up_res = None;
+            let mut down_res = None;
+            tokio::select! {
+                r = &mut up => up_res = Some(r),
+                r = &mut down => down_res = Some(r),
+                _ = bridge.watchdog_once() => {}
+            }
             bridge.stop();
-            let _ = up.await;
-            let _ = down.await;
+            // select 已经轮询完的 JoinHandle 不能再 await（tokio 会 panic），用捕获的结果
+            let up_code = match up_res {
+                Some(Ok(code)) => Some(code),
+                Some(Err(_)) => None,
+                None => up.await.ok(),
+            };
+            let down_code = match down_res {
+                Some(Ok(code)) => Some(code),
+                Some(Err(_)) => None,
+                None => down.await.ok(),
+            };
             drop(bridge);
-            if !idle {
+            if !stream.alive() {
                 if let Some(cb) = &on_close {
                     cb();
                 }
                 return;
             }
+            if !stream.reusable_sessions() {
+                // 非 mux（旧对端）：边界不可表达，一条腿只服务一次会话（历史形态）。
+                stream.close();
+                if let Some(cb) = &on_close {
+                    cb();
+                }
+                return;
+            }
+            let peer_boundary = down_code == Some(1);
+            let local_mc_closed = up_code == Some(1) || down_code == Some(3);
+            if peer_boundary {
+                // 对端结束本次会话：本地 MC 连接已随下行泵收尾（writer drop 发 FIN）。
+                // 不回声边界（会误伤对端已经开始的下一会话），载具保持常驻。
+                if let Some(f) = &logf {
+                    f(
+                        "info",
+                        "host 桥：对端结束本次会话，本地 MC 已收尾，等待下一段首包",
+                    );
+                }
+                continue;
+            }
+            if local_mc_closed {
+                // 本地 MC 先断（踢人/服关）：给对端发会话边界，载具保持常驻接下一条。
+                stream.end_session();
+                if let Some(f) = &logf {
+                    f(
+                        "info",
+                        "host 桥：本地 MC 会话结束，已发会话边界，等待下一段首包",
+                    );
+                }
+                continue;
+            }
+            // 其余 = 30s 零流量空闲拆桥：回到外层等下一段首包（与历史一致）。
             if let Some(f) = &logf {
                 f("info", "host 桥：长时间无流量，拆桥待重拨");
             }
@@ -1163,6 +1549,8 @@ pub async fn swap_joiner_carrier(
     if let Some(bridge) = state.bridge_ref() {
         bridge.install_carrier_hook(&new_transport);
     }
+    // 换道后的新载具同样要跨会话复用（chan0 EOF 只报告一次边界，不永久关读）。
+    new_transport.enable_reusable_main_stream();
     if !new_transport.started.load(SeqCst) && !new_transport.closed.is_closed() {
         new_transport.start();
     }
@@ -1465,6 +1853,7 @@ pub fn reset_relay_bridge() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use tokio::net::UdpSocket;
 
     async fn bind_udp() -> Arc<UdpSocket> {
@@ -1480,17 +1869,6 @@ mod tests {
             RudpConn::new(sa, Some(addr_b)),
             RudpConn::new(sb, Some(addr_a)),
         )
-    }
-
-    async fn wait_until(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < deadline {
-            if cond() {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        cond()
     }
 
     #[test]
@@ -1605,6 +1983,49 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_bridge_answers_status_ping_without_touching_carrier() {
+        #[allow(clippy::await_holding_lock)]
+        let _serial = crate::loopback_test_lock().await;
+        reset_joiner_state();
+        let (local, peer) = rudp_pair().await;
+        local.enable_mux();
+        peer.enable_mux();
+        local.start();
+        peer.start();
+        let (address, bridge) = start_guest_bridge(Arc::clone(&local), None).await.unwrap();
+
+        // 真实客户端的 status 握手：protocol 766 / next_state=1
+        let mut handshake = vec![0x10, 0x00, 0xfe, 0x05, 9];
+        handshake.extend_from_slice(b"127.0.0.1");
+        handshake.extend_from_slice(&25565u16.to_be_bytes());
+        handshake.push(1);
+        assert_eq!(handshake[0] as usize, handshake.len() - 1);
+
+        let mut tcp = TcpStream::connect(address).await.unwrap();
+        tcp.write_all(&handshake).await.unwrap();
+        tcp.write_all(&[0x01, 0x00]).await.unwrap(); // status request
+        tcp.flush().await.unwrap();
+
+        let mut head = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(2), tcp.read(&mut head)).await;
+        assert!(
+            matches!(read, Ok(Ok(1))),
+            "status ping 没有本地应答: {read:?}"
+        );
+        assert_ne!(head[0], 0, "应答首字节应是长度前缀（非 0）");
+        // 载具侧一个字节都不该出现：ping 不能消耗承载
+        let mut buf = vec![0u8; 64];
+        let leaked = tokio::time::timeout(Duration::from_millis(300), peer.read(&mut buf)).await;
+        assert!(
+            leaked.is_err(),
+            "status ping 不应该把字节写进载具，实际读到 {:?}",
+            leaked.ok()
+        );
+        bridge.stop();
+        stop_joiner_session();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guest_bridge_carries_bytes_both_ways() {
         #[allow(clippy::await_holding_lock)]
         let _serial = crate::loopback_test_lock().await;
@@ -1713,6 +2134,10 @@ mod tests {
             .map(|carrier| Arc::ptr_eq(&carrier, &next))
             .unwrap_or(false));
         assert!(next.started.load(SeqCst), "swap 必须启动新载具");
+        assert!(
+            next.reusable_main_stream(),
+            "换道后的新载具必须开启主流复用（否则会话边界会把读侧永久关死）"
+        );
         assert!(!joiner_state().pump_paused.load(SeqCst));
         assert!(!old.is_connected(), "旧载具必须被关");
         assert_eq!(take_joiner_uplink_journal(), Some(Vec::new()));
@@ -1923,5 +2348,292 @@ mod tests {
             Some(0),
             "桥收尾必须以 FIN 优雅结束（读到 EOF），不得让 MC 吃 RST"
         );
+    }
+
+    async fn collect_n(conn: &Arc<crate::transport::RudpConn>, want: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; 256];
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline && got.len() < want {
+            if let Ok(Ok(count)) =
+                tokio::time::timeout(Duration::from_millis(200), conn.read(&mut buf)).await
+            {
+                if count > 0 {
+                    got.extend_from_slice(&buf[..count]);
+                }
+            }
+        }
+        got
+    }
+
+    fn login_handshake() -> Vec<u8> {
+        // protocol 766 / 127.0.0.1:25565 / next_state=2（登录）
+        let mut hs = vec![0x10, 0x00, 0xfe, 0x05, 9];
+        hs.extend_from_slice(b"127.0.0.1");
+        hs.extend_from_slice(&25565u16.to_be_bytes());
+        hs.push(2);
+        hs
+    }
+
+    /// 房主侧常驻桥：同一条 mux 载具跨多条 MC 会话。
+    /// 列表 ping 吃掉会话 1 → 会话 2 仍能连上本地 MC；本地 MC 踢人（会话 3）→ 对端收到会话边界（Ok(0)）
+    /// → 会话 4 仍在同一载具上连通。每条会话 = 一条新的本地 MC TCP 连接（accept 计数）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_lazy_bridge_is_resident_across_mc_sessions() {
+        #[allow(clippy::await_holding_lock)]
+        let _serial = crate::loopback_test_lock().await;
+        let (bridge_side, peer) = rudp_pair().await;
+        bridge_side.enable_mux();
+        bridge_side.enable_reusable_main_stream();
+        peer.enable_mux();
+        peer.enable_reusable_main_stream();
+        bridge_side.start();
+        peer.start();
+
+        let mc = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mc_port = mc.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let mc_handle = {
+            let accepted = Arc::clone(&accepted);
+            tokio::spawn(async move {
+                for idx in 0..4usize {
+                    let Ok((mut stream, _)) = mc.accept().await else {
+                        return;
+                    };
+                    accepted.fetch_add(1, SeqCst);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 64];
+                        let mut first = true;
+                        loop {
+                            match stream.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if stream.write_all(&buf[..n]).await.is_err() {
+                                        break;
+                                    }
+                                    if idx == 2 && first {
+                                        // 会话 3：本地 MC 回显首包后主动断开（模拟踢人/服关）
+                                        tokio::time::sleep(Duration::from_millis(60)).await;
+                                        break;
+                                    }
+                                    first = false;
+                                }
+                            }
+                        }
+                    });
+                }
+            })
+        };
+        let on_close = Arc::new(AtomicUsize::new(0));
+        let oc = Arc::clone(&on_close);
+        let _task = start_host_lazy_bridge_on_stream(
+            BridgeStream::whole(Arc::clone(&bridge_side)),
+            mc_port,
+            None,
+            Some(Arc::new(move || {
+                oc.fetch_add(1, SeqCst);
+            })),
+        );
+
+        // 会话 1
+        peer.write(b"one").await.unwrap();
+        assert_eq!(collect_n(&peer, 3).await, b"one");
+        // 对端结束会话 1（列表 ping 结束）：chan0 EOF 边界
+        peer.close_substream(0);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(on_close.load(SeqCst), 0, "会话边界不得触发 on_close");
+        assert!(bridge_side.is_connected(), "载具必须保持常驻");
+
+        // 会话 2：同一载具，新的首包 → 新的本地 MC 连接
+        peer.write(b"two").await.unwrap();
+        assert_eq!(collect_n(&peer, 3).await, b"two");
+        assert_eq!(
+            accepted.load(SeqCst),
+            2,
+            "会话 2 必须拨起第二条本地 MC 连接"
+        );
+        peer.close_substream(0);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // 会话 3：本地 MC 主动断 → 对端必须收到一次会话边界 Ok(0)
+        peer.write(b"tri").await.unwrap();
+        assert_eq!(collect_n(&peer, 3).await, b"tri");
+        let mut probe = [0u8; 8];
+        let boundary = tokio::time::timeout(Duration::from_secs(3), peer.read(&mut probe))
+            .await
+            .expect("3s 内应收到本地 MC 结束会话的边界");
+        assert_eq!(boundary.unwrap(), 0, "对端应读到 Ok(0) 会话边界");
+        assert_eq!(on_close.load(SeqCst), 0, "本地 MC 断开不得触发 on_close");
+
+        // 会话 4：边界之后同一载具照常接下一条会话
+        peer.write(b"for").await.unwrap();
+        assert_eq!(collect_n(&peer, 3).await, b"for");
+        assert_eq!(
+            accepted.load(SeqCst),
+            4,
+            "会话 4 必须拨起第四条本地 MC 连接"
+        );
+        assert_eq!(on_close.load(SeqCst), 0);
+        assert!(bridge_side.is_connected());
+
+        mc_handle.abort();
+        let _ = bridge_side.close();
+        let _ = peer.close();
+    }
+
+    /// 应用端 guest 桥：房主声明 residentBridgeV1 时，一条常驻腿连续服务两条登录会话——
+    /// 会话结束（对端发边界）局部 MC 连接收到 FIN/FIN 正常断开，但承载不复位、不申请重建；
+    /// 第二条连接在同一载具上直接跑通。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_bridge_resident_host_reuses_carrier_across_logins() {
+        #[allow(clippy::await_holding_lock)]
+        let _serial = crate::loopback_test_lock().await;
+        reset_joiner_state();
+        let (local, peer) = rudp_pair().await;
+        local.enable_mux();
+        peer.enable_mux();
+        peer.enable_reusable_main_stream();
+        local.start();
+        peer.start();
+        set_host_resident_capable(true);
+        let rebuilds = Arc::new(AtomicUsize::new(0));
+        let rb = Arc::clone(&rebuilds);
+        set_carrier_rebuild_hook(Some(Arc::new(move || {
+            rb.fetch_add(1, SeqCst);
+        })));
+        let (address, bridge) = start_guest_bridge(Arc::clone(&local), None).await.unwrap();
+        let hs = login_handshake();
+
+        // ---- 登录会话 1 ----
+        let mut tcp1 = TcpStream::connect(address).await.unwrap();
+        tcp1.write_all(&hs).await.unwrap();
+        tcp1.write_all(b"LOGIN-ONE").await.unwrap();
+        tcp1.flush().await.unwrap();
+        assert_eq!(collect_n(&peer, hs.len()).await, hs, "握手必须原样送到载具");
+        assert_eq!(collect_n(&peer, 9).await, b"LOGIN-ONE");
+        peer.write(b"WELCOME1").await.unwrap();
+        let mut buf = [0u8; 32];
+        let n = tokio::time::timeout(Duration::from_secs(3), tcp1.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"WELCOME1");
+
+        // 房主结束会话 1（chan0 EOF）→ 本地 MC 连接收到 EOF，但桥与载具保持
+        peer.close_substream(0);
+        let end = tokio::time::timeout(Duration::from_secs(3), tcp1.read(&mut buf))
+            .await
+            .expect("3s 内本地 MC 连接应被收尾");
+        assert_eq!(end.unwrap(), 0, "对端结束会话后本地 MC 连接应收到 FIN");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!bridge.is_stopped(), "桥必须保持常驻");
+        assert!(
+            !joiner_state().carrier_consumed.load(SeqCst),
+            "常驻腿不得被标耗尽"
+        );
+        assert_eq!(rebuilds.load(SeqCst), 0, "常驻腿会话结束不得申请重建承载");
+        assert!(local.is_connected(), "载具必须保持连接");
+
+        // ---- 登录会话 2：同一载具、同一端口 ----
+        let mut tcp2 = TcpStream::connect(address).await.unwrap();
+        tcp2.write_all(&hs).await.unwrap();
+        tcp2.write_all(b"LOGIN-TWO").await.unwrap();
+        tcp2.flush().await.unwrap();
+        assert_eq!(collect_n(&peer, hs.len()).await, hs);
+        assert_eq!(collect_n(&peer, 9).await, b"LOGIN-TWO");
+        peer.write(b"WELCOME2").await.unwrap();
+        let n = tokio::time::timeout(Duration::from_secs(3), tcp2.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"WELCOME2");
+
+        // 客户端自己断开（退出世界）：上行泵发 chan0 EOF 边界，对端读到一次 Ok(0)
+        drop(tcp2);
+        let boundary = tokio::time::timeout(Duration::from_secs(3), peer.read(&mut buf))
+            .await
+            .expect("3s 内对端应收到会话边界");
+        assert_eq!(boundary.unwrap(), 0, "客户端断开应对端报告 Ok(0) 边界");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!joiner_state().carrier_consumed.load(SeqCst));
+        assert_eq!(rebuilds.load(SeqCst), 0);
+        assert!(local.is_connected());
+
+        set_carrier_rebuild_hook(None);
+        bridge.stop();
+        let _ = local.close();
+        let _ = peer.close();
+        reset_joiner_state();
+    }
+
+    /// 旧房主（不声明 residentBridgeV1）：登录会话结束后维持旧行为——标耗尽 + 申请重建承载，
+    /// 绝不能拿一条旧房主已经拆掉的腿去接第二条连接。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_bridge_legacy_host_still_rebuilds_after_session() {
+        #[allow(clippy::await_holding_lock)]
+        let _serial = crate::loopback_test_lock().await;
+        reset_joiner_state();
+        let (local, peer) = rudp_pair().await;
+        local.enable_mux();
+        peer.enable_mux();
+        local.start();
+        peer.start();
+        // 默认：房主未声明常驻桥能力
+        let rebuilds = Arc::new(AtomicUsize::new(0));
+        let rb = Arc::clone(&rebuilds);
+        set_carrier_rebuild_hook(Some(Arc::new(move || {
+            rb.fetch_add(1, SeqCst);
+        })));
+        let (address, _bridge) = start_guest_bridge(Arc::clone(&local), None).await.unwrap();
+        let hs = login_handshake();
+        let mut tcp = TcpStream::connect(address).await.unwrap();
+        tcp.write_all(&hs).await.unwrap();
+        tcp.flush().await.unwrap();
+        assert_eq!(collect_n(&peer, hs.len()).await, hs);
+        drop(tcp);
+        // 等会话收尾（上行发边界 + 桥判定非常驻）
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && rebuilds.load(SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(rebuilds.load(SeqCst), 1, "旧房主场景必须申请重建承载");
+        assert!(joiner_state().carrier_consumed.load(SeqCst));
+        set_carrier_rebuild_hook(None);
+        stop_guest_bridge();
+        let _ = local.close();
+        let _ = peer.close();
+        reset_joiner_state();
+    }
+
+    /// 承载重建（旧房主一会话一腿）替换常驻桥时，玩家手里的本地端口必须原样保留。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_bridge_rebuild_keeps_sticky_port() {
+        #[allow(clippy::await_holding_lock)]
+        let _serial = crate::loopback_test_lock().await;
+        reset_joiner_state();
+        let (local1, peer1) = rudp_pair().await;
+        local1.start();
+        peer1.start();
+        let (address1, bridge1) = start_guest_bridge(Arc::clone(&local1), None).await.unwrap();
+
+        // 旧桥还在监听时直接建新桥（模拟会话结束后换新承载）。
+        let (local2, peer2) = rudp_pair().await;
+        local2.start();
+        peer2.start();
+        let (address2, bridge2) = start_guest_bridge(Arc::clone(&local2), None).await.unwrap();
+        assert_eq!(
+            address1.port(),
+            address2.port(),
+            "重建常驻桥必须复用玩家手里的粘性端口"
+        );
+        assert!(bridge1.is_stopped(), "旧桥必须被停掉");
+
+        bridge2.stop();
+        stop_guest_bridge();
+        let _ = local1.close();
+        let _ = local2.close();
+        let _ = peer1.close();
+        let _ = peer2.close();
+        reset_joiner_state();
     }
 }

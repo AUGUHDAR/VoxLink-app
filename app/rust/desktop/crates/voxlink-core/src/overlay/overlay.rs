@@ -1219,34 +1219,6 @@ impl OverlayManager {
         }
     }
 
-    pub async fn send_packet(&self, packet: &OvObject) {
-        let (role, upstream_id, downstream_id) = {
-            let state = self.state.lock().unwrap();
-            (
-                state.role,
-                state.upstream_id.clone(),
-                state.downstream_id.clone(),
-            )
-        };
-        match role {
-            OverlayRole::ChainHead => self.forward_to_downstream(packet).await,
-            OverlayRole::ChainTail => self.forward_to_upstream(packet).await,
-            OverlayRole::ChainMiddle => {
-                let to_present = packet.get("to").is_some_and(|value| !value.is_null());
-                let to = ov_string(packet.get("to")).unwrap_or_default();
-                if !to_present || (to != upstream_id && to != downstream_id) {
-                    self.forward_to_upstream(packet).await;
-                    self.forward_to_downstream(packet).await;
-                } else if to == upstream_id {
-                    self.forward_to_upstream(packet).await;
-                } else {
-                    self.forward_to_downstream(packet).await;
-                }
-            }
-            OverlayRole::None => {}
-        }
-    }
-
     pub async fn send_packet_to(&self, packet: &OvObject, address: SocketAddr) {
         let socket = self.socket.lock().unwrap().clone();
         let Some(socket) = socket else {

@@ -81,6 +81,12 @@
     "voxlink.app.modsync.host_panel": "本端清单（房主）",
     "voxlink.app.modsync.rebuild": "重建并上报清单",
     "voxlink.app.modsync.not_configured": "未配置 MC 实例：已跳过模组同步",
+    "voxlink.app.modsync.no_instance_join": "还没配 MC 实例：房主的必装 Mod 不会自动同步。在弹出的窗口里填一个实例就能装",
+    "voxlink.app.modsync.no_instance_card": "未配置 MC 实例，必装 Mod 不会自动同步到你的游戏",
+    "voxlink.app.modsync.no_instance_card_btn": "配置实例",
+    "voxlink.app.modsync.setup_title": "配置 MC 实例",
+    "voxlink.app.modsync.setup_subtitle": "选或新建一个实例，之后下载模组都写进它的 mods 目录",
+    "voxlink.app.modsync.setup_saved": "实例已就绪：%s",
     "voxlink.app.modsync.join_cancelled": "已取消加入（模组检查页返回）",
     "voxlink.app.modsync.restart_app_hint": "请在关闭 Minecraft 后重新启动它，新模组装载后才生效。",
     // 加入侧「选实例」那一步（只加入、从不建房的玩家也得能选定往哪装模组）
@@ -684,7 +690,12 @@
           if (settled) return;
           res = res || {};
           if (res.pendingNote) pendingNote = { level: res.noteLevel, key: res.pendingNote.key || "" };
-          if (res.action !== "choose") { resolve(res); return; }
+          if (res.action !== "choose") {
+            closeModal();
+            joinFlow = null;
+            resolve(res);
+            return;
+          }
           gateState = {
             code: res.code, scope: res.scope,
             downloadable: res.downloadable || [], incompatible: res.incompatible || [],
@@ -699,6 +710,8 @@
         }).catch(function (e) {
           // 门控自身失败绝不拦人：留一行强提示后放行（对应 gate_failed_warn）
           if (e.code !== "NO_BACKEND") pendingNote = { level: 2, key: "voxlink.modsync.gate_failed_warn" };
+          closeModal();
+          joinFlow = null;
           resolve({ action: "proceed", outcome: "GATE_ERROR" });
         });
       });
@@ -716,7 +729,7 @@
   function roomNeedsModSync(code) {
     return rawApi("GetRoomMods", code).then(function (res) {
       if (!res || res.ok === false) return true;
-      var d = res.data || {};
+      var d = res.data || res || {};
       if (d.supported === false) return false; // 房主未上传清单（含 Happy Link 镜像房）
       // 与后端门控同一条规则（modsync_guest.go:295）：必装清单与未知清单都空 = 无可同步内容
       var mods = d.mods || [], unknown = d.unknownMods || [];
@@ -731,16 +744,38 @@
       // （以前只在启动时读一次：刚配好实例就去加入的玩家照样被判成"没配置"，
       //  于是门控整段被跳过）。加入前重新读一遍，顺带给 askScope 选实例备好数据。
       await loadSettings();
-      if (settings.configured && settings.joinRequiredModsCheck) {
+      if (settings.joinRequiredModsCheck) {
         var code = "";
         try { code = (JSON.parse(args[0] || "{}").code || "").toUpperCase(); } catch (e) { code = ""; }
         if (code && await roomNeedsModSync(code)) {
-          VL.api("ModSyncClearGate", code).catch(function () { });
+          // 没配实例也得走门控：askScope 里有"还没有任何 MC 实例"的就地新建表单。
+          // 旧形态 `settings.configured && ...` 直接整段跳过，玩家什么都看不到——
+          // 明明缺实例，界面却像"检查过了没问题"，进服被必装 Mod 踢了都不知道为什么。
+          if (!settings.configured) {
+            VL.toast(t("voxlink.app.modsync.no_instance_join"), "warn");
+          }
+          await VL.api("ModSyncClearGate", code).catch(function () { });
           await runGate(code); // 玩家取消 → 仍继续原有 JoinRoom 流程由上层按钮状态决定
         }
       }
     }
     return rawApi.apply(VL, [name].concat(args));
+  };
+
+  /* ---------------- 对外入口：实例状态 / 就地配置 ---------------- */
+  // 房间页的 ModSync 卡片要能一眼看出"没配实例"，并提供入口就地配置。
+  VL.modsyncState = function () {
+    return { configured: !!settings.configured, activeInstance: settings.activeInstance || "" };
+  };
+
+  VL.openModSyncSetup = async function (code) {
+    await loadSettings();
+    var scope = await askScope((code || "").toUpperCase()).catch(function () { return null; });
+    if (scope) {
+      await loadSettings();
+      VL.toast(t("voxlink.app.modsync.setup_saved", settings.activeInstance || "就绪"), "success");
+    }
+    return scope;
   };
 
   /* ---------------- 房间页：门控直通提示 flush + 房主清单面板 ---------------- */

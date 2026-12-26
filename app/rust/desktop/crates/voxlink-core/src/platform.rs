@@ -29,6 +29,349 @@ pub struct DetectMcPortsResponse {
     pub ports: Vec<McPort>,
 }
 
+/// 玩家填完端口后的只读探测结果：端口是否有服务 → 是否 Minecraft → 版本/加载器。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectGamePortResponse {
+    pub port: u16,
+    pub listening: bool,
+    pub is_mc: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<i32>,
+    /// 探测到的游戏版本；识别为 MC 但协议号未知时为 “未知”
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub version_known: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+const MC_PROBE_TIMEOUT: Duration = Duration::from_millis(900);
+const MC_PROBE_MAX_PACKET: usize = 2 * 1024 * 1024;
+
+pub async fn detect_game_port(port: u16) -> DetectGamePortResponse {
+    let mut response = DetectGamePortResponse {
+        port,
+        ..DetectGamePortResponse::default()
+    };
+    if port == 0 {
+        response.error = Some("端口号无效".to_owned());
+        return response;
+    }
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream =
+        match tokio::time::timeout(MC_PROBE_TIMEOUT, tokio::net::TcpStream::connect(address)).await
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                response.error = Some(format!("端口未监听或拒绝连接：{error}"));
+                return response;
+            }
+            Err(_) => {
+                response.error = Some("连接超时".to_owned());
+                return response;
+            }
+        };
+    response.listening = true;
+    match tokio::time::timeout(MC_PROBE_TIMEOUT, mc_status_over_stream(&mut stream, port)).await {
+        Ok(Ok(status)) => {
+            response.is_mc = true;
+            response.protocol = status.protocol;
+            response.version = Some(status.version.clone());
+            response.version_known = status.version_known;
+            response.loader = status.loader;
+        }
+        Ok(Err(reason)) => {
+            response.error = Some(reason);
+        }
+        Err(_) => {
+            response.error = Some("不是 Minecraft 服务或健康检查超时".to_owned());
+        }
+    }
+    response
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McStatusInfo {
+    pub protocol: Option<i32>,
+    pub version: String,
+    pub version_known: bool,
+    pub loader: Option<String>,
+}
+
+async fn mc_status_over_stream(
+    stream: &mut tokio::net::TcpStream,
+    port: u16,
+) -> Result<McStatusInfo, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut handshake = Vec::new();
+    encode_varint(0, &mut handshake); // packet id: handshake
+    encode_varint(767, &mut handshake); // protocol version (status ignores mismatch)
+    let host = b"localhost";
+    encode_varint(host.len() as i32, &mut handshake);
+    handshake.extend_from_slice(host);
+    handshake.extend_from_slice(&port.to_be_bytes());
+    encode_varint(1, &mut handshake); // next state: status
+    let mut handshake_frame = Vec::new();
+    encode_varint(handshake.len() as i32, &mut handshake_frame);
+    handshake_frame.extend_from_slice(&handshake);
+    stream
+        .write_all(&handshake_frame)
+        .await
+        .map_err(|error| format!("发送握手失败：{error}"))?;
+
+    let mut status_frame = Vec::new();
+    encode_varint(1, &mut status_frame);
+    encode_varint(0, &mut status_frame); // status request
+    stream
+        .write_all(&status_frame)
+        .await
+        .map_err(|error| format!("发送状态请求失败：{error}"))?;
+    stream.flush().await.ok();
+
+    let length = read_varint_async(stream).await?;
+    if length <= 0 || length as usize > MC_PROBE_MAX_PACKET {
+        return Err("响应长度异常".to_owned());
+    }
+    let mut payload = vec![0_u8; length as usize];
+    stream
+        .read_exact(&mut payload)
+        .await
+        .map_err(|error| format!("读取状态响应失败：{error}"))?;
+    let (packet_id, offset) = decode_varint(&payload, 0).ok_or("响应包损坏")?;
+    if packet_id != 0 {
+        return Err("不是 Minecraft 状态响应".to_owned());
+    }
+    let (json_len, offset) = decode_varint(&payload, offset).ok_or("响应字符串长度损坏")?;
+    if json_len < 0 || offset + json_len as usize > payload.len() {
+        return Err("响应字符串越界".to_owned());
+    }
+    let text = std::str::from_utf8(&payload[offset..offset + json_len as usize])
+        .map_err(|_| "状态响应不是 UTF-8".to_owned())?;
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "状态响应不是合法 JSON".to_owned())?;
+    if value.get("version").is_none() {
+        return Err("状态响应缺少 version 字段".to_owned());
+    }
+    Ok(parse_mc_status(&value))
+}
+
+pub(crate) fn parse_mc_status(value: &serde_json::Value) -> McStatusInfo {
+    let protocol = value
+        .get("version")
+        .and_then(|version| version.get("protocol"))
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|protocol| i32::try_from(protocol).ok());
+    let raw_name = value
+        .get("version")
+        .and_then(|version| version.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let (version, version_known) = resolve_mc_version(protocol, raw_name);
+    McStatusInfo {
+        protocol,
+        version,
+        version_known,
+        loader: detect_mc_loader(value, raw_name),
+    }
+}
+
+/// 协议号 → 该协议号对应的全部正式版本（含最新补丁）。
+pub(crate) fn mc_versions_for_protocol(protocol: i32) -> &'static [&'static str] {
+    match protocol {
+        4 => &["1.7.2"],
+        5 => &["1.7.6"],
+        47 => &[
+            "1.8", "1.8.1", "1.8.2", "1.8.3", "1.8.4", "1.8.5", "1.8.6", "1.8.7", "1.8.8", "1.8.9",
+        ],
+        107 => &["1.9"],
+        108 => &["1.9.1"],
+        109 => &["1.9.2"],
+        110 => &["1.9.3", "1.9.4"],
+        210 => &["1.10", "1.10.1", "1.10.2"],
+        315 => &["1.11"],
+        316 => &["1.11.1", "1.11.2"],
+        335 => &["1.12"],
+        338 => &["1.12.1"],
+        340 => &["1.12.2"],
+        393 => &["1.13"],
+        401 => &["1.13.1"],
+        404 => &["1.13.2"],
+        477 => &["1.14"],
+        480 => &["1.14.1"],
+        485 => &["1.14.2"],
+        490 => &["1.14.3"],
+        498 => &["1.14.4"],
+        573 => &["1.15"],
+        575 => &["1.15.1"],
+        578 => &["1.15.2"],
+        735 => &["1.16"],
+        736 => &["1.16.1"],
+        751 => &["1.16.2"],
+        753 => &["1.16.3"],
+        754 => &["1.16.4", "1.16.5"],
+        755 => &["1.17"],
+        756 => &["1.17.1"],
+        757 => &["1.18", "1.18.1"],
+        758 => &["1.18.2"],
+        759 => &["1.19"],
+        760 => &["1.19.1", "1.19.2"],
+        761 => &["1.19.3"],
+        762 => &["1.19.4"],
+        763 => &["1.20", "1.20.1"],
+        764 => &["1.20.2"],
+        765 => &["1.20.3", "1.20.4"],
+        766 => &["1.20.5", "1.20.6"],
+        767 => &["1.21", "1.21.1"],
+        768 => &["1.21.2", "1.21.3"],
+        769 => &["1.21.4"],
+        770 => &["1.21.5"],
+        771 => &["1.21.6"],
+        772 => &["1.21.7", "1.21.8"],
+        773 => &["1.21.9", "1.21.10"],
+        774 => &["1.21.11"],
+        775 => &["26.1", "26.1.1", "26.1.2"],
+        776 => &["26.2"],
+        777 => &["26.3"],
+        778 => &["26.4"],
+        779 => &["26.4.1"],
+        _ => &[],
+    }
+}
+
+fn resolve_mc_version(protocol: Option<i32>, raw_name: &str) -> (String, bool) {
+    let name = raw_name.trim();
+    if let Some(candidates) = protocol
+        .map(mc_versions_for_protocol)
+        .filter(|candidates| !candidates.is_empty())
+    {
+        // 先看服务器自己报的名字里有没有精确候选（同协议多补丁时最准）
+        for candidate in candidates.iter().rev() {
+            if name == *candidate {
+                return ((*candidate).to_owned(), true);
+            }
+        }
+        for candidate in candidates.iter().rev() {
+            if name.contains(candidate) {
+                return ((*candidate).to_owned(), true);
+            }
+        }
+        // 名字不含标准版本号（如 Paper 自定义名）时，取该协议最新补丁作为预选
+        let latest = candidates.last().copied().unwrap_or("未知");
+        return (latest.to_owned(), true);
+    }
+    if let Some(token) = extract_version_token(name) {
+        return (token, true);
+    }
+    ("未知".to_owned(), false)
+}
+
+fn extract_version_token(name: &str) -> Option<String> {
+    let bytes = name.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index].is_ascii_digit() {
+            let start = index;
+            while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'.') {
+                index += 1;
+            }
+            let token = &name[start..index];
+            let token = token.trim_matches('.');
+            if token.contains('.') && token.len() <= 16 {
+                return Some(token.to_owned());
+            }
+        } else {
+            index += 1;
+        }
+    }
+    None
+}
+
+fn detect_mc_loader(value: &serde_json::Value, raw_name: &str) -> Option<String> {
+    let lower_name = raw_name.to_ascii_lowercase();
+    if let Some(kind) = value
+        .get("modinfo")
+        .and_then(|info| info.get("type"))
+        .and_then(serde_json::Value::as_str)
+    {
+        let lower = kind.to_ascii_lowercase();
+        if lower.contains("fabric") {
+            return Some("fabric".to_owned());
+        }
+        if lower.contains("neoforge") {
+            return Some("neoforge".to_owned());
+        }
+        if lower.contains("forge") || lower == "fml" {
+            return Some("forge".to_owned());
+        }
+    }
+    if value.get("forgeData").is_some() {
+        return Some(if lower_name.contains("neoforge") {
+            "neoforge".to_owned()
+        } else {
+            "forge".to_owned()
+        });
+    }
+    if lower_name.contains("neoforge") {
+        Some("neoforge".to_owned())
+    } else if lower_name.contains("fabric") {
+        Some("fabric".to_owned())
+    } else if lower_name.contains("forge") {
+        Some("forge".to_owned())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn encode_varint(value: i32, out: &mut Vec<u8>) {
+    let mut value = value as u32;
+    loop {
+        if value & !0x7F == 0 {
+            out.push(value as u8);
+            break;
+        }
+        out.push(((value & 0x7F) | 0x80) as u8);
+        value >>= 7;
+    }
+}
+
+pub(crate) fn decode_varint(bytes: &[u8], mut offset: usize) -> Option<(i32, usize)> {
+    let mut result: u32 = 0;
+    let mut shift = 0;
+    while shift < 35 {
+        let byte = *bytes.get(offset)?;
+        offset += 1;
+        result |= ((byte & 0x7F) as u32) << shift;
+        if byte & 0x80 == 0 {
+            return Some((result as i32, offset));
+        }
+        shift += 7;
+    }
+    None
+}
+
+async fn read_varint_async(stream: &mut tokio::net::TcpStream) -> Result<i32, String> {
+    use tokio::io::AsyncReadExt;
+
+    let mut result: u32 = 0;
+    let mut shift = 0;
+    while shift < 35 {
+        let byte = stream
+            .read_u8()
+            .await
+            .map_err(|error| format!("读取响应长度失败：{error}"))?;
+        result |= ((byte & 0x7F) as u32) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(result as i32);
+        }
+        shift += 7;
+    }
+    Err("VarInt 过长".to_owned())
+}
+
 /// 探测本机 Minecraft 监听端口
 pub async fn detect_mc_ports() -> Result<DetectMcPortsResponse, CoreError> {
     let entries = collect_mc_ports().await?;
@@ -356,6 +699,7 @@ mod windows {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux {
     use super::*;
     use std::collections::BTreeMap;
@@ -496,6 +840,7 @@ mod linux {
 }
 
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos {
     use super::*;
 
@@ -709,6 +1054,132 @@ mod tests {
         assert!(macos::parse_lsof("p1\ncjava\nninvalid\n")
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn varint_roundtrips() {
+        for value in [0, 1, 127, 128, 255, 25565, 767, i32::MAX, -1] {
+            let mut buffer = Vec::new();
+            encode_varint(value, &mut buffer);
+            let (decoded, offset) = decode_varint(&buffer, 0).unwrap();
+            assert_eq!(decoded, value);
+            assert_eq!(offset, buffer.len());
+        }
+        assert_eq!(
+            decode_varint(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01], 0),
+            None
+        );
+    }
+
+    #[test]
+    fn protocol_maps_to_known_versions() {
+        assert_eq!(mc_versions_for_protocol(763), &["1.20", "1.20.1"]);
+        assert_eq!(mc_versions_for_protocol(767), &["1.21", "1.21.1"]);
+        assert_eq!(mc_versions_for_protocol(778), &["26.4"]);
+        assert_eq!(mc_versions_for_protocol(779), &["26.4.1"]);
+        assert!(mc_versions_for_protocol(9999).is_empty());
+    }
+
+    #[test]
+    fn parses_status_version_and_loader() {
+        let paper = serde_json::json!({
+            "version": {"name": "Paper 1.21.1", "protocol": 767}
+        });
+        let info = parse_mc_status(&paper);
+        assert_eq!(info.protocol, Some(767));
+        assert_eq!(info.version, "1.21.1");
+        assert!(info.version_known);
+        assert_eq!(info.loader, None);
+
+        let fabric = serde_json::json!({
+            "version": {"name": "fabric 1.20.1", "protocol": 763},
+            "modinfo": {"type": "fabric"}
+        });
+        let info = parse_mc_status(&fabric);
+        assert_eq!(info.version, "1.20.1");
+        assert_eq!(info.loader.as_deref(), Some("fabric"));
+
+        let forge = serde_json::json!({
+            "version": {"name": "1.20.1", "protocol": 763},
+            "forgeData": {"channels": []}
+        });
+        assert_eq!(parse_mc_status(&forge).loader.as_deref(), Some("forge"));
+
+        let neoforge = serde_json::json!({
+            "version": {"name": "NeoForge 1.21.1", "protocol": 767}
+        });
+        assert_eq!(
+            parse_mc_status(&neoforge).loader.as_deref(),
+            Some("neoforge")
+        );
+
+        // 协议号未知时退化为从版本名提取，仍无法识别则显示“未知”
+        let unknown_protocol = serde_json::json!({
+            "version": {"name": "Custom 1.21.1", "protocol": 9999}
+        });
+        let info = parse_mc_status(&unknown_protocol);
+        assert_eq!(info.version, "1.21.1");
+        assert!(info.version_known);
+        assert_eq!(info.protocol, Some(9999));
+
+        let mystery = serde_json::json!({
+            "version": {"name": "Mystery Server", "protocol": 9999}
+        });
+        let info = parse_mc_status(&mystery);
+        assert_eq!(info.version, "未知");
+        assert!(!info.version_known);
+    }
+
+    #[tokio::test]
+    async fn detect_game_port_recognizes_mock_mc_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buffer = [0_u8; 256];
+                let _ = stream.read(&mut buffer).await;
+                let body = br#"{"version":{"name":"Paper 1.21.1","protocol":767},"players":{"max":20,"online":0}}"#;
+                let mut payload = Vec::new();
+                encode_varint(0, &mut payload);
+                encode_varint(body.len() as i32, &mut payload);
+                payload.extend_from_slice(body);
+                let mut frame = Vec::new();
+                encode_varint(payload.len() as i32, &mut frame);
+                frame.extend_from_slice(&payload);
+                let _ = stream.write_all(&frame).await;
+            }
+        });
+        let response = detect_game_port(port).await;
+        let _ = server.await;
+        assert!(response.listening);
+        assert!(response.is_mc, "{response:?}");
+        assert_eq!(response.protocol, Some(767));
+        assert_eq!(response.version.as_deref(), Some("1.21.1"));
+        assert!(response.version_known);
+    }
+
+    #[tokio::test]
+    async fn detect_game_port_reports_non_mc_and_closed_port() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::AsyncWriteExt;
+                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+            }
+        });
+        let response = detect_game_port(port).await;
+        let _ = server.await;
+        assert!(response.listening);
+        assert!(!response.is_mc);
+
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let response = detect_game_port(closed_port).await;
+        assert!(!response.listening);
+        assert!(!response.is_mc);
     }
 
     #[test]

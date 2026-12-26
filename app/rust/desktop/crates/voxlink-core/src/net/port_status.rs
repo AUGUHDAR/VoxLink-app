@@ -3,7 +3,7 @@
 //! 请求：POST /stun/check（SignalingClient.java:397-403）；
 //! 调用点：建房成功后 ipv4/ipv6 各一次异步探测。
 
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
 
 use serde::Deserialize;
 use serde_json::json;
@@ -52,8 +52,6 @@ impl PortStatus {
 /// 进程级状态（Go 包级原子变量）：信令分发与打洞协程都要读。
 static IPV4_STATUS: AtomicU8 = AtomicU8::new(0);
 static IPV6_STATUS: AtomicU8 = AtomicU8::new(0);
-/// 是否已有房主探测在跑（避免并发覆盖；Go 用 goroutine 各自写）。
-static PROBE_INFLIGHT: AtomicI32 = AtomicI32::new(0);
 
 pub fn ipv4_port_status() -> PortStatus {
     PortStatus::from_i32(IPV4_STATUS.load(SeqCst) as i32)
@@ -69,11 +67,6 @@ pub fn set_ipv4_port_status(status: PortStatus) {
 
 pub fn set_ipv6_port_status(status: PortStatus) {
     IPV6_STATUS.store(status as u8, SeqCst);
-}
-
-/// 在途探测数（诊断用）。
-pub fn probe_inflight() -> i32 {
-    PROBE_INFLIGHT.load(SeqCst)
 }
 
 /// 退房清状态：不清会让下一间房沿用上间的结论。

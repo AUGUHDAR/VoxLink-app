@@ -192,21 +192,6 @@ impl WebSocketSignalingTransport {
         WS_BACKOFF_STEPS[step]
     }
 
-    pub async fn wait_for_retry(&self, done: &mut CancelSignal) -> Result<(), TransportError> {
-        ensure_running(done)?;
-        let deadline = *self.inner.retry_at.lock().await;
-        if let Some(deadline) = deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            tokio::select! {
-                biased;
-                _ = cancelled(done) => Err(TransportError::Cancelled),
-                _ = tokio::time::sleep(remaining) => Ok(()),
-            }
-        } else {
-            Ok(())
-        }
-    }
-
     pub async fn shutdown(&self) {
         let _ = self.inner.stop.send(true);
         let connection = self.inner.connection.lock().await.take();

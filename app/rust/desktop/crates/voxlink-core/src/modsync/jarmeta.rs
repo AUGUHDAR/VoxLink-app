@@ -1,16 +1,32 @@
-//! 本地 jar 元数据识别（对齐 Java 侧 `ModJarMeta`）。
-//!
-//! 只读 jar 内的元数据文件，不联网、不引入 zip crate：
-//! 手写最小 ZIP 中央目录解析 + flate2 解压，够读
-//! `fabric.mod.json` / `quilt.mod.json` / `META-INF/*.toml` / `mcmod.info`。
-//!
-//! 识别出的 mod id/名称用于 MR 搜索前缩小范围，避免只靠文件名瞎猜。
+//! 本地 jar 元数据识别（对齐 Java 侧 `ModJarMeta`）：
+//! id / 名称 / 环境（*·client·server）/ provides / 必装依赖 mod id。
+//! 只读 jar，不联网、不引入 zip crate：手写最小 ZIP 中央目录解析 + flate2 解压。
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::Path;
 
 /// 单个元数据文件读取上限（防 zip 炸弹）。
 const MAX_META_BYTES: u64 = 512 * 1024;
+/// 平台伪 modId：不算真实前置。
+const PLATFORM_IDS: &[&str] = &[
+    "minecraft",
+    "fabricloader",
+    "fabric-loader",
+    "fabric_loader",
+    "java",
+    "quilt_loader",
+    "quilt-loader",
+    "quilt_base",
+    "quilt-base",
+    "forge",
+    "neoforge",
+    "fml",
+];
+/// 混装时变成必装的互联桥：Forge/NeoForge 宿主 ← Fabric 模组（信雅互联）。
+const FORGE_BRIDGE_IDS: &[&str] = &["connector"];
+/// Fabric 宿主 ← Forge 模组（Kilt）。
+const FABRIC_BRIDGE_IDS: &[&str] = &["kilt"];
 
 /// 识别结果；字段全空表示没认出来。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,12 +36,151 @@ pub struct JarMeta {
     pub version: String,
     /// 来源：fabric / quilt / neoforge / forge / mcmod。
     pub kind: String,
+    /// 加载环境：* / client / server；空 = 未知（按双端处理）。
+    pub environment: String,
+    /// 本 jar 提供的 mod id 别名（provides）。
+    pub provides: Vec<String>,
+    /// 必装依赖的 mod id（小写去重，已滤掉平台伪 id）。
+    pub depends: Vec<String>,
 }
 
 impl JarMeta {
     pub fn is_empty(&self) -> bool {
         self.mod_id.is_empty() && self.name.is_empty()
     }
+
+    /// 无 API 元数据时的回退：只排除纯服务端 mod（client 端也算必装）。
+    pub fn required_on_guest(&self) -> bool {
+        self.environment != "server"
+    }
+}
+
+/// sha1 → 元数据；client_side_by_sha1 为 MR client_side（可缺）。
+/// 根判定：jar 内元数据优先（environment 只有 server 不进根，client/* 全进）；
+/// jar 没写环境（Forge/NeoForge TOML、无元数据）时才回退网络 client_side
+/// （required/未知→必装，optional/unsupported→不进）；都没有则入根（宁滥勿缺）；
+/// 再沿 depends 在本地 modId/provides 索引上走 BFS 传递闭包。
+#[cfg(test)]
+pub fn required_closure(
+    metas_by_sha1: &HashMap<String, JarMeta>,
+    client_side_by_sha1: &HashMap<String, String>,
+) -> HashSet<String> {
+    required_closure_with_host(metas_by_sha1, client_side_by_sha1, "", &HashMap::new())
+}
+
+/// 带宿主加载器与 MR slug 的完整版：混装时（另一加载器格式 jar 存在）强制信雅互联 / Kilt 入根。
+pub fn required_closure_with_host(
+    metas_by_sha1: &HashMap<String, JarMeta>,
+    client_side_by_sha1: &HashMap<String, String>,
+    host_loader: &str,
+    project_slug_by_sha1: &HashMap<String, String>,
+) -> HashSet<String> {
+    let mut by_mod_id: HashMap<String, Vec<String>> = HashMap::new();
+    for (sha1, meta) in metas_by_sha1 {
+        index(&mut by_mod_id, &meta.mod_id, sha1);
+        for provided in &meta.provides {
+            index(&mut by_mod_id, provided, sha1);
+        }
+    }
+
+    let bridge_ids = mixed_loader_bridge_ids(metas_by_sha1, host_loader);
+    let mut selected: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for (sha1, meta) in metas_by_sha1 {
+        let root = is_root(sha1, meta, client_side_by_sha1)
+            || is_bridge(sha1, meta, bridge_ids, project_slug_by_sha1);
+        if root && selected.insert(sha1.clone()) {
+            queue.push_back(sha1.clone());
+        }
+    }
+
+    while let Some(sha1) = queue.pop_front() {
+        let Some(meta) = metas_by_sha1.get(&sha1) else {
+            continue;
+        };
+        for dep in &meta.depends {
+            let Some(hits) = by_mod_id.get(dep) else {
+                continue;
+            };
+            for hit in hits {
+                if selected.insert(hit.clone()) {
+                    queue.push_back(hit.clone());
+                }
+            }
+        }
+    }
+
+    selected
+}
+
+/// 宿主目录里有另一加载器格式的 jar 时，返回要强制入根的桥 mod id。
+fn mixed_loader_bridge_ids(
+    metas_by_sha1: &HashMap<String, JarMeta>,
+    host_loader: &str,
+) -> &'static [&'static str] {
+    let loader = host_loader.trim().to_ascii_lowercase();
+    let forge_host = loader == "forge" || loader == "neoforge";
+    let fabric_host = loader == "fabric" || loader == "quilt";
+    if !forge_host && !fabric_host {
+        return &[];
+    }
+    let mut has_fabric = false;
+    let mut has_forge = false;
+    for meta in metas_by_sha1.values() {
+        let kind = meta.kind.to_ascii_lowercase();
+        if kind == "fabric" || kind == "quilt" {
+            has_fabric = true;
+        } else if kind == "forge" || kind == "neoforge" {
+            has_forge = true;
+        }
+    }
+    if forge_host && has_fabric {
+        FORGE_BRIDGE_IDS
+    } else if fabric_host && has_forge {
+        FABRIC_BRIDGE_IDS
+    } else {
+        &[]
+    }
+}
+
+fn is_bridge(
+    sha1: &str,
+    meta: &JarMeta,
+    bridge_ids: &[&str],
+    project_slug_by_sha1: &HashMap<String, String>,
+) -> bool {
+    if bridge_ids.is_empty() {
+        return false;
+    }
+    let hit = |raw: &str| {
+        let id = raw.trim().to_ascii_lowercase();
+        bridge_ids.iter().any(|bridge| *bridge == id)
+    };
+    if hit(&meta.mod_id) || meta.provides.iter().any(|provided| hit(provided)) {
+        return true;
+    }
+    project_slug_by_sha1.get(sha1).is_some_and(|slug| hit(slug))
+}
+
+fn is_root(sha1: &str, meta: &JarMeta, client_side_by_sha1: &HashMap<String, String>) -> bool {
+    if !meta.environment.is_empty() {
+        return meta.required_on_guest();
+    }
+    if let Some(client_side) = client_side_by_sha1.get(sha1) {
+        if !client_side.is_empty() {
+            return !client_side.eq_ignore_ascii_case("optional")
+                && !client_side.eq_ignore_ascii_case("unsupported");
+        }
+    }
+    true
+}
+
+fn index(by_mod_id: &mut HashMap<String, Vec<String>>, raw_id: &str, sha1: &str) {
+    let id = raw_id.trim().to_lowercase();
+    if id.is_empty() {
+        return;
+    }
+    by_mod_id.entry(id).or_default().push(sha1.to_owned());
 }
 
 /// 读一个 jar 的元数据；任何异常都返回空结果（识别失败不影响主流程）。
@@ -212,13 +367,8 @@ fn read_fabric(entries: &[ZipEntry], data: &[u8], name: &str) -> Option<JarMeta>
     meta.name = jstr(&v, "name");
     meta.version = jstr(&v, "version");
 
-    if meta.name.is_empty() {
-        if let Some(ql) = v.get("quilt_loader") {
-            meta.mod_id = if meta.mod_id.is_empty() {
-                jstr(ql, "id")
-            } else {
-                meta.mod_id.clone()
-            };
+    if let Some(ql) = v.get("quilt_loader") {
+        if meta.name.is_empty() {
             if let Some(md) = ql.get("metadata") {
                 meta.name = jstr(md, "name");
                 if meta.version.is_empty() {
@@ -226,12 +376,28 @@ fn read_fabric(entries: &[ZipEntry], data: &[u8], name: &str) -> Option<JarMeta>
                 }
             }
         }
+        if meta.mod_id.is_empty() {
+            meta.mod_id = jstr(ql, "id");
+        }
+        let mut env = jstr(&v, "environment");
+        if env.is_empty() {
+            env = jstr(ql, "environment");
+        }
+        meta.environment = normalize_env(&env);
+        collect_provides(v.get("provides"), &mut meta);
+        collect_provides(ql.get("provides"), &mut meta);
+        collect_fabric_depends(v.get("depends"), &mut meta);
+        collect_quilt_depends(ql.get("depends"), &mut meta);
+    } else {
+        meta.environment = normalize_env(&jstr(&v, "environment"));
+        collect_provides(v.get("provides"), &mut meta);
+        collect_fabric_depends(v.get("depends"), &mut meta);
     }
 
     (!meta.is_empty()).then_some(meta)
 }
 
-/// TOML 子集解析：只取第一个 `[[mods]]` 段里的 modId / displayName / version。
+/// TOML 子集解析：`[[mods]]` 与 `[[dependencies.*]]`（mandatory/type + side）。
 fn read_toml(entries: &[ZipEntry], data: &[u8], name: &str) -> Option<JarMeta> {
     let raw = read_entry(entries, data, name)?;
     let text = String::from_utf8_lossy(&raw);
@@ -245,43 +411,106 @@ fn read_toml(entries: &[ZipEntry], data: &[u8], name: &str) -> Option<JarMeta> {
         ..Default::default()
     };
 
-    let mut in_mods = false;
-    let mut got_first = false;
+    let mut section = 0u8; // 0 none, 1 mods, 2 deps
+    let mut triple: Option<String> = None;
+    let mut dep_id = String::new();
+    let mut dep_side = "BOTH".to_owned();
+    let mut dep_type = String::new();
+    let mut dep_mandatory: Option<bool> = None;
     for line in text.lines() {
         let line = line.trim();
+        if let Some(q) = &triple {
+            if line.contains(q.as_str()) {
+                triple = None;
+            }
+            continue;
+        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if line.starts_with('[') {
-            in_mods = line == "[[mods]]";
-            if !in_mods && got_first {
-                break;
+            let header = strip_comment(line);
+            let header = header.trim();
+            if section == 2 {
+                add_toml_dep(&mut meta, &dep_id, &dep_side, &dep_type, dep_mandatory);
+            }
+            dep_id.clear();
+            dep_side = "BOTH".to_owned();
+            dep_type.clear();
+            dep_mandatory = None;
+            if header == "[[mods]]" {
+                section = 1;
+            } else if header.starts_with("[[dependencies.") && header.ends_with("]]") {
+                section = 2;
+            } else {
+                section = 0;
             }
             continue;
         }
-        if !in_mods {
+        if section == 0 {
             continue;
         }
         let Some(eq) = line.find('=') else {
             continue;
         };
         let key = line[..eq].trim();
-        let val = unquote(line[eq + 1..].trim());
-        match key {
-            "modId" if meta.mod_id.is_empty() => {
-                meta.mod_id = val;
-                got_first = true;
+        let raw_val = line[eq + 1..].trim();
+        if let Some(q) = triple_quote_prefix(raw_val) {
+            if !raw_val[3..].contains(q) {
+                triple = Some(q.to_owned());
             }
-            "displayName" if meta.name.is_empty() => meta.name = val,
-            "version" if meta.version.is_empty() => meta.version = val,
-            _ => {}
+            continue;
         }
+        let val = unquote(&strip_comment(raw_val));
+        if section == 1 {
+            match key {
+                "modId" if meta.mod_id.is_empty() => meta.mod_id = val,
+                "displayName" if meta.name.is_empty() => meta.name = val,
+                "version" if meta.version.is_empty() => meta.version = val,
+                _ => {}
+            }
+        } else {
+            match key {
+                "modId" => dep_id = val,
+                "side" => dep_side = val,
+                "type" => dep_type = val,
+                "mandatory" => dep_mandatory = Some(val.eq_ignore_ascii_case("true")),
+                _ => {}
+            }
+        }
+    }
+    if section == 2 {
+        add_toml_dep(&mut meta, &dep_id, &dep_side, &dep_type, dep_mandatory);
     }
 
     (!meta.is_empty()).then_some(meta)
 }
 
-/// mcmod.info：数组或 `{"modList": [...]}`，字段 modid/name/version。
+fn triple_quote_prefix(raw: &str) -> Option<&'static str> {
+    if raw.starts_with("'''") {
+        Some("'''")
+    } else if raw.starts_with("\"\"\"") {
+        Some("\"\"\"")
+    } else {
+        None
+    }
+}
+
+fn add_toml_dep(meta: &mut JarMeta, id: &str, side: &str, kind: &str, mandatory: Option<bool>) {
+    if id.is_empty() || side.eq_ignore_ascii_case("SERVER") {
+        return;
+    }
+    let required = if !kind.is_empty() {
+        kind.eq_ignore_ascii_case("required")
+    } else {
+        mandatory.unwrap_or(true)
+    };
+    if required {
+        add_dep(meta, id);
+    }
+}
+
+/// mcmod.info：数组或 `{"modList": [...]}`，字段 modid/name/version（含旧版依赖）。
 fn read_mcmod(entries: &[ZipEntry], data: &[u8]) -> Option<JarMeta> {
     let raw = read_entry(entries, data, "mcmod.info")?;
     let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
@@ -303,8 +532,131 @@ fn read_mcmod(entries: &[ZipEntry], data: &[u8]) -> Option<JarMeta> {
     meta.mod_id = jstr(mod_obj, "modid");
     meta.name = jstr(mod_obj, "name");
     meta.version = jstr(mod_obj, "version");
+    if mod_obj
+        .get("clientSideOnly")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false)
+    {
+        meta.environment = "client".to_owned();
+    }
+    if let Some(deps) = mod_obj.get("dependencies").and_then(|x| x.as_array()) {
+        for item in deps {
+            if let Some(text) = item.as_str() {
+                add_old_dep(&mut meta, text);
+            }
+        }
+    }
 
     (!meta.is_empty()).then_some(meta)
+}
+
+fn add_old_dep(meta: &mut JarMeta, raw: &str) {
+    let s = raw.trim();
+    if s.is_empty() {
+        return;
+    }
+    let low = s.to_lowercase();
+    if low.starts_with("after:") || low.starts_with("before:") {
+        return;
+    }
+    let s = if low.starts_with("required-after:")
+        || low.starts_with("required-before:")
+        || low.starts_with("required:")
+    {
+        match s.find(':') {
+            Some(i) => &s[i + 1..],
+            None => s,
+        }
+    } else {
+        s
+    };
+    let cut = s.find(['@', '[', '(', ' ', '\t']).unwrap_or(s.len());
+    add_dep(meta, &s[..cut]);
+}
+
+fn normalize_env(raw: &str) -> String {
+    let s = raw.trim().to_lowercase();
+    if s == "client" || s == "server" {
+        s
+    } else {
+        "*".to_owned()
+    }
+}
+
+fn collect_provides(el: Option<&serde_json::Value>, meta: &mut JarMeta) {
+    let Some(arr) = el.and_then(|x| x.as_array()) else {
+        return;
+    };
+    for item in arr {
+        if let Some(text) = item.as_str() {
+            add_provide(meta, text);
+        } else if item.is_object() {
+            add_provide(meta, &jstr(item, "id"));
+        }
+    }
+}
+
+fn collect_fabric_depends(el: Option<&serde_json::Value>, meta: &mut JarMeta) {
+    let Some(obj) = el.and_then(|x| x.as_object()) else {
+        return;
+    };
+    for key in obj.keys() {
+        add_dep(meta, key);
+    }
+}
+
+fn collect_quilt_depends(el: Option<&serde_json::Value>, meta: &mut JarMeta) {
+    let Some(arr) = el.and_then(|x| x.as_array()) else {
+        return;
+    };
+    for item in arr {
+        if let Some(text) = item.as_str() {
+            add_dep(meta, text);
+        } else if item.is_object() {
+            if item
+                .get("optional")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            add_dep(meta, &jstr(item, "id"));
+        }
+    }
+}
+
+fn add_dep(meta: &mut JarMeta, raw: &str) {
+    let id = raw.trim().to_lowercase();
+    if id.is_empty() || PLATFORM_IDS.contains(&id.as_str()) || meta.depends.contains(&id) {
+        return;
+    }
+    meta.depends.push(id);
+}
+
+fn add_provide(meta: &mut JarMeta, raw: &str) {
+    let id = raw.trim().to_lowercase();
+    if id.is_empty() || meta.provides.contains(&id) {
+        return;
+    }
+    meta.provides.push(id);
+}
+
+/// 去掉 TOML 行尾注释（引号内的 # 保留）。
+fn strip_comment(v: &str) -> String {
+    let bytes = v.as_bytes();
+    let mut quote: u8 = 0;
+    for (i, &c) in bytes.iter().enumerate() {
+        if quote != 0 {
+            if c == quote && (i == 0 || bytes[i - 1] != b'\\') {
+                quote = 0;
+            }
+        } else if c == b'"' || c == b'\'' {
+            quote = c;
+        } else if c == b'#' {
+            return v[..i].trim().to_owned();
+        }
+    }
+    v.to_owned()
 }
 
 /// 去掉 TOML 值的引号（支持单双引号）。

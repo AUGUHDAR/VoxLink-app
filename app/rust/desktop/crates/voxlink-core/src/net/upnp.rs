@@ -143,11 +143,6 @@ fn state() -> &'static Mutex<UpnpState> {
     })
 }
 
-/// 挂日志出口（不挂则静默）。
-pub fn set_upnp_log(logf: Option<LogFn>) {
-    state().lock().unwrap().logf = logf;
-}
-
 fn upnp_log(level: &str, msg: &str) {
     let logf = state().lock().ok().and_then(|guard| guard.logf.clone());
     if let Some(f) = logf {
@@ -224,11 +219,6 @@ pub async fn upnp_open_port_proto(
 /// 关 TCP 映射（closePort(port)）。
 pub async fn upnp_close_port(port: u16) {
     upnp_close_port_proto(port, "TCP").await;
-}
-
-/// 关 UDP 映射（closeUdpPort）。
-pub async fn upnp_close_udp_port(port: u16) {
-    upnp_close_port_proto(port, "UDP").await;
 }
 
 /// 关映射主体（:109-132）。
@@ -328,75 +318,6 @@ pub async fn upnp_add_port_mapping(
         &format!("upnp_udp_mapping_failed port={external_port}"), // :168
     );
     Ok(false)
-}
-
-/// 内外部同端口（addPortMapping(port)）。
-pub async fn upnp_add_port_mapping_port(port: u16) -> Result<bool, UpnpError> {
-    upnp_add_port_mapping(port, port).await
-}
-
-/// 启动期预发现（:264-301）：只暖两个缓存，进程内只跑一次。
-pub async fn upnp_try_map_at_startup() {
-    let should_run = {
-        let mut guard = state().lock().unwrap();
-        if guard.startup_attempted {
-            false
-        } else {
-            guard.startup_attempted = true;
-            true
-        }
-    };
-    if !should_run {
-        return;
-    }
-    upnp_log("info", "upnp_startup_prediscovery_begin"); // :299
-    let started = std::time::Instant::now();
-    match cached_gateway().await {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            upnp_log(
-                "info",
-                &format!(
-                    "upnp_startup_prediscovery_no_gateway elapsed_ms={}",
-                    started.elapsed().as_millis() // :279-281
-                ),
-            );
-            return;
-        }
-        Err(error) => {
-            upnp_log(
-                "warn",
-                &format!("upnp_startup_prediscovery_exception err={error}"), // :294-295
-            );
-            return;
-        }
-    }
-    match cached_local_ip().await {
-        Ok(ip) if !ip.is_empty() => {
-            upnp_log(
-                "info",
-                &format!(
-                    "upnp_startup_prediscovery_ok elapsed_ms={}",
-                    started.elapsed().as_millis()
-                ),
-            );
-        }
-        Ok(_) => {
-            upnp_log(
-                "warn",
-                &format!(
-                    "upnp_startup_prediscovery_no_local_ip elapsed_ms={}", // :284-288
-                    started.elapsed().as_millis()
-                ),
-            );
-        }
-        Err(error) => {
-            upnp_log(
-                "warn",
-                &format!("upnp_startup_prediscovery_exception err={error}"),
-            );
-        }
-    }
 }
 
 // ---- 缓存 ----
@@ -880,14 +801,6 @@ fn drop_renew_keys(port: u16, protocol: &str) {
     guard
         .renew
         .retain(|key, _| !(key.ends_with(&suffix) && key.contains(&infix)));
-}
-
-/// cancelRenewal(key)（:225-230）。
-pub fn upnp_cancel_renewal(key: &str) {
-    let handle = state().lock().unwrap().renew.remove(key);
-    if let Some(handle) = handle {
-        handle.abort();
-    }
 }
 
 /// 当前登记的映射键（诊断/测试用）。

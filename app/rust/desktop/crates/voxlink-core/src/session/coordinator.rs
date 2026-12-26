@@ -14,6 +14,7 @@ use crate::session::transport::{
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(test)]
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -354,8 +355,12 @@ impl SessionCoordinator {
     }
 
     /// 停止当前会话数据面（退房时调）。
+    /// 引擎被后台任务共享持有：必须 teardown 置 bound=false 并拆桥/停循环，
+    /// 只丢引用会让旧引擎继续用失效 token 发信令、占着旧桥端口。
     fn stop_engine(&self) {
-        self.inner.engine.lock().unwrap().take();
+        if let Some(engine) = self.inner.engine.lock().unwrap().take() {
+            engine.teardown();
+        }
     }
 
     /// 会话激活后启动心跳、信令循环与安全网。
@@ -382,6 +387,26 @@ impl SessionCoordinator {
             },
             services.events.clone(),
         ));
+        {
+            // 服务端判死（房间过期/被关闭）：在独立任务里清空会话与连接态，
+            // 否则 GUI 收到 closed 已退出，轮询 GetSessionState 的悬浮窗却还停在房里。
+            let weak_inner = Arc::downgrade(&self.inner);
+            let fatal_events = services.events.clone();
+            let fatal_conn = services.conn_state.clone();
+            runtime.set_fatal_hook(Arc::new(move || {
+                let Some(inner) = weak_inner.upgrade() else {
+                    return;
+                };
+                let coordinator = SessionCoordinator { inner };
+                let events = fatal_events.clone();
+                let conn_state = fatal_conn.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        coordinator.cleanup_fatal_session(session_id, &events, &conn_state);
+                    });
+                }
+            }));
+        }
         let since = chrono::Utc::now().timestamp_millis() - SIGNAL_LOOKBACK_MS;
         let dispatcher = Arc::new(SignalDispatcher::new(role, since));
         *self.inner.base_url.write().unwrap() = services.base_url.clone();
@@ -410,6 +435,8 @@ impl SessionCoordinator {
         let heartbeat_runtime = runtime.clone();
         let heartbeat_transport = transport.clone();
         let heartbeat_engine = engine.clone();
+        let heartbeat_coordinator = self.clone();
+        let heartbeat_events = services.events.clone();
         handles.push(tokio::spawn(async move {
             let mut interval = crate::session::runtime::DEFAULT_HEARTBEAT_INTERVAL;
             let mut failures = 0_u32;
@@ -436,6 +463,13 @@ impl SessionCoordinator {
                         if let Some(seconds) = reply.heartbeat_interval.filter(|value| *value > 0) {
                             interval = std::time::Duration::from_secs(seconds as u64);
                         }
+                        // 心跳回包是服务端房间真值（人数 / 房名审核结果 / 占位名），
+                        // 之前只取 interval 与 topology，其余字段全丢 → 两端都等不到更新。
+                        heartbeat_coordinator.apply_heartbeat_room(
+                            session_id,
+                            &reply,
+                            &heartbeat_events,
+                        );
                         // 服务端随心跳下发的拓扑指令：交给拓扑客户端执行
                         // （对齐 Java RoomManager → TopologyClient.handleTopologyInstruction）。
                         // 之前这个字段整个被丢弃，拓扑中继优化在 app 端几乎不生效。
@@ -538,10 +572,6 @@ impl SessionCoordinator {
             self.inner.role.lock().unwrap().unwrap_or(Role::Guest),
             session_id,
         )
-    }
-
-    pub fn cancellation_token(&self) -> Arc<Notify> {
-        Arc::new(Notify::new())
     }
 
     pub async fn cancellation(&self) {
@@ -666,6 +696,7 @@ impl SessionCoordinator {
             "gameVersion": game_version,
             "loader": loader,
             "clientType": "app",
+            "visible": request.visible.unwrap_or(true),
             "expiresIn": created.expires_in,
             "isHost": true
         });
@@ -678,6 +709,8 @@ impl SessionCoordinator {
         if !self.inner.generation.lock().unwrap().is_current(generation) {
             return Err(APIError::new("CANCELLED", "create chain superseded"));
         }
+        // 新一局开始前清掉上一局遗留的连接态，悬浮窗/GUI 才不会先读到旧地址。
+        Self::clear_conn_state(&services.conn_state, &services.events);
         self.set_active(
             Role::Host,
             created.code.clone(),
@@ -795,14 +828,12 @@ impl SessionCoordinator {
                         .ok_or_else(|| APIError::new("INTERNAL", "加入响应 room 必须是对象"))?;
                     object.insert("code".to_owned(), Value::String(code.clone()));
                     object.insert("isHost".to_owned(), Value::Bool(false));
-                    if object
-                        .get("clientType")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .is_empty()
-                    {
-                        object.insert("clientType".to_owned(), Value::String("app".to_owned()));
-                    }
+                    // 服务端没回 clientType 时**不要**替它编一个 "app"：房主可能是模组房，
+                    // 硬写 "app" 会让房间页显示"对方为应用端房间"、连接失败时还按"其他游戏"给提示，
+                    // 全是错的。留空由前端显示"未知"，宁缺毋滥。
+                    object
+                        .entry("clientType")
+                        .or_insert_with(|| Value::String(String::new()));
                     object
                         .entry("fedSource")
                         .or_insert_with(|| Value::String(String::new()));
@@ -816,6 +847,7 @@ impl SessionCoordinator {
                         room.as_object()
                             .is_some_and(crate::fed_state::room_is_happy_link),
                     );
+                    Self::clear_conn_state(&services.conn_state, &services.events);
                     self.set_active(
                         Role::Guest,
                         code.clone(),
@@ -943,9 +975,10 @@ impl SessionCoordinator {
     /// 房主开房即预收集映射端口并保活（对齐 Java HostPortPrecollect）。
     /// 与房客到达后再采 STUN 相比，省掉约 1~3 秒。
     fn start_host_port_precollect(&self, host_port: u16) {
-        let generation = self.inner.generation.lock().unwrap().current();
+        crate::relay::precollect::clear();
+        let token = crate::relay::precollect::new_token();
         tokio::spawn(async move {
-            crate::relay::precollect::run(host_port, generation).await;
+            crate::relay::precollect::run(host_port, token).await;
         });
     }
 
@@ -1081,6 +1114,7 @@ impl SessionCoordinator {
         self.stop_engine();
         self.stop_fed_tunnel();
         self.stop_fed_guest();
+        crate::relay::precollect::clear();
         self.set_happy_link(false);
         self.set_guest_client_id(String::new());
         if let Some(logs) = &services.logs {
@@ -1109,6 +1143,8 @@ impl SessionCoordinator {
         *self.inner.code.lock().unwrap() = String::new();
         *self.inner.token.lock().unwrap() = String::new();
         *self.inner.role.lock().unwrap() = None;
+        // 离房必须把连接态也归零：否则下一局会先读到上一局的连通地址/绿灯。
+        Self::clear_conn_state(&services.conn_state, &services.events);
         services
             .events
             .emit("session:state", json!({"state":"idle"}));
@@ -1146,11 +1182,77 @@ impl SessionCoordinator {
         body.insert("code".to_owned(), Value::String(code));
         body.insert("token".to_owned(), Value::String(token));
         body.insert("isHost".to_owned(), Value::Bool(true));
-        services
+        let response: Value = services
             .api
             .post::<Value>(&services.base_url, "/room/update", &body)
             .await?;
-        Ok(json!({}))
+        // 服务端已接受更新：本地快照同步落地并广播 session:state，
+        // 否则 GUI / 悬浮窗轮询拿到的仍是旧房名、旧“大厅可见”状态。
+        let mut changed = false;
+        {
+            let mut snapshot = self.inner.snapshot.write().unwrap();
+            if snapshot.phase.session_id() == Some(session_id) {
+                if let Some(room) = snapshot.room.as_mut().and_then(|r| r.0.as_object_mut()) {
+                    if let Some(name) = response
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                    {
+                        let existing = room.get("name").and_then(Value::as_str).unwrap_or("");
+                        let existing_good =
+                            !existing.is_empty() && existing != "name_pending_review";
+                        // 占位名不得覆盖本地已有的好名字（等审核通过再替换）。
+                        if !(name == "name_pending_review" && existing_good) && existing != name {
+                            room.insert("name".to_owned(), Value::String(name.to_owned()));
+                            changed = true;
+                        }
+                    }
+                    if let Some(approved) = response.get("nameApproved").and_then(Value::as_bool) {
+                        if room.get("nameApproved").and_then(Value::as_bool) != Some(approved) {
+                            room.insert("nameApproved".to_owned(), Value::Bool(approved));
+                            changed = true;
+                        }
+                    }
+                    if let Some(raw_category) = object.get("category").and_then(Value::as_str) {
+                        let mut category = raw_category.trim().to_lowercase();
+                        if category.is_empty() {
+                            category = "other".to_owned();
+                        }
+                        let category: String = category.chars().take(32).collect();
+                        if room.get("category").and_then(Value::as_str) != Some(category.as_str()) {
+                            room.insert("category".to_owned(), Value::String(category));
+                            changed = true;
+                        }
+                    }
+                    if let Some(visible) = object.get("visible").and_then(Value::as_bool) {
+                        if room.get("visible").and_then(Value::as_bool) != Some(visible) {
+                            room.insert("visible".to_owned(), Value::Bool(visible));
+                            changed = true;
+                        }
+                    }
+                    if let Some(password) = object.get("password") {
+                        let has_password = password.as_str().is_some_and(|value| !value.is_empty());
+                        if room.get("hasPassword").and_then(Value::as_bool) != Some(has_password) {
+                            room.insert("hasPassword".to_owned(), Value::Bool(has_password));
+                            changed = true;
+                        }
+                        // 与服务端一致：清空密码且本次没显式指定 visible 时，房间重新公开。
+                        if !has_password
+                            && object.get("visible").is_none()
+                            && room.get("visible").and_then(Value::as_bool) != Some(true)
+                        {
+                            room.insert("visible".to_owned(), Value::Bool(true));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            let wire = serde_json::to_value(self.snapshot()).unwrap_or(Value::Null);
+            services.events.emit("session:state", wire);
+        }
+        Ok(response)
     }
 
     /// 房名审核信令（Go handleRoomNameSignal）：
@@ -1318,6 +1420,129 @@ impl SessionCoordinator {
         }
     }
 
+    /// 把连接态重置为 idle；只有确实非 idle 时才广播 conn:state。
+    fn clear_conn_state(conn_state: &Arc<RwLock<ConnState>>, events: &EventBus) {
+        let default = ConnState::default();
+        let changed = {
+            let mut current = conn_state.write().unwrap();
+            if *current == default {
+                false
+            } else {
+                *current = default.clone();
+                true
+            }
+        };
+        if changed {
+            events.emit(
+                "conn:state",
+                serde_json::to_value(&default).unwrap_or(Value::Null),
+            );
+        }
+    }
+
+    /// 心跳回包里的房间真值写入会话快照，变化时广播 session:state。
+    pub(crate) fn apply_heartbeat_room(
+        &self,
+        session_id: SessionId,
+        reply: &crate::session::runtime::HeartbeatReply,
+        events: &EventBus,
+    ) {
+        let mut changed = false;
+        {
+            let mut snapshot = self.inner.snapshot.write().unwrap();
+            if snapshot.phase.session_id() != Some(session_id) {
+                return;
+            }
+            if let Some(room) = snapshot.room.as_mut().and_then(|r| r.0.as_object_mut()) {
+                if let Some(players) = reply.current_players {
+                    if room.get("currentPlayers").and_then(Value::as_u64)
+                        != Some(u64::from(players))
+                    {
+                        room.insert("currentPlayers".to_owned(), json!(players));
+                        changed = true;
+                    }
+                }
+                if let Some(name) = reply.name.as_deref().filter(|value| !value.is_empty()) {
+                    let existing = room.get("name").and_then(Value::as_str).unwrap_or("");
+                    let existing_good = !existing.is_empty() && existing != "name_pending_review";
+                    if !(name == "name_pending_review" && existing_good) && existing != name {
+                        room.insert("name".to_owned(), Value::String(name.to_owned()));
+                        changed = true;
+                    }
+                }
+                if let Some(approved) = reply.name_approved {
+                    if room.get("nameApproved").and_then(Value::as_bool) != Some(approved) {
+                        room.insert("nameApproved".to_owned(), Value::Bool(approved));
+                        changed = true;
+                    }
+                }
+                if let Some(status) = &reply.name_moderation_status {
+                    if room.get("nameModerationStatus").and_then(Value::as_str)
+                        != Some(status.as_str())
+                    {
+                        room.insert(
+                            "nameModerationStatus".to_owned(),
+                            Value::String(status.clone()),
+                        );
+                        changed = true;
+                    }
+                }
+                if let Some(reason) = &reply.name_moderation_reason {
+                    if !reason.is_empty()
+                        && room.get("nameModerationReason").and_then(Value::as_str)
+                            != Some(reason.as_str())
+                    {
+                        room.insert(
+                            "nameModerationReason".to_owned(),
+                            Value::String(reason.clone()),
+                        );
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            let wire = serde_json::to_value(self.snapshot()).unwrap_or(Value::Null);
+            events.emit("session:state", wire);
+        }
+    }
+
+    /// 服务端判死后的本地收尾：清会话快照/连接态/引擎，并补发 idle 供轮询方对齐。
+    pub(crate) fn cleanup_fatal_session(
+        &self,
+        session_id: SessionId,
+        events: &EventBus,
+        conn_state: &Arc<RwLock<ConnState>>,
+    ) {
+        let snapshot = self.snapshot();
+        if snapshot.phase.session_id() != Some(session_id) {
+            return;
+        }
+        self.interrupt();
+        self.bump_generation();
+        self.stop_runtime();
+        self.stop_engine();
+        self.stop_fed_tunnel();
+        self.stop_fed_guest();
+        crate::relay::precollect::clear();
+        self.set_happy_link(false);
+        self.set_guest_client_id(String::new());
+        crate::net::port_status::reset_port_status_on_leave();
+        self.stop_peer_server();
+        if let Some(topology) = crate::overlay::topology::TopologyClient::get() {
+            let topology = topology.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move { topology.on_room_left().await });
+            }
+        }
+        *self.inner.snapshot.write().unwrap() = SessionSnapshot::default();
+        *self.inner.code.lock().unwrap() = String::new();
+        *self.inner.token.lock().unwrap() = String::new();
+        *self.inner.role.lock().unwrap() = None;
+        Self::clear_conn_state(conn_state, events);
+        events.emit("session:state", json!({"state":"idle"}));
+    }
+
     pub fn set_conn_state(&self, state: ConnState, services: &SessionServices) {
         *services.conn_state.write().unwrap() = state.clone();
         services.events.emit(
@@ -1333,6 +1558,7 @@ impl SessionCoordinator {
         self.stop_fed_tunnel();
         self.stop_fed_guest();
         self.stop_peer_server();
+        crate::relay::precollect::clear();
         if let Some(topology) = crate::overlay::topology::TopologyClient::get() {
             let topology = topology.clone();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1687,6 +1913,7 @@ pub fn valid_join_code(code: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 pub fn room_update_value(request: Value) -> Value {
     let mut output = HashMap::new();
     if let Some(object) = request.as_object() {

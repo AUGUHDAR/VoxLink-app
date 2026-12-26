@@ -4,6 +4,7 @@
 //! port_status.go / upnp.go。全部网络 IO 走 tokio。
 
 pub mod bridge;
+pub mod mc_status;
 pub mod peer_server;
 pub mod port_status;
 pub mod udp_forward;

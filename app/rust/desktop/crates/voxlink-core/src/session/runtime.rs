@@ -7,7 +7,7 @@ use crate::session::signaling::{SignalDispatcher, SignalMessage};
 use crate::session::transport::{PollResult, SignalingTransport, TransportOptions};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -186,8 +186,8 @@ pub struct SessionRuntime {
     heartbeat_seq: AtomicU32,
     /// 信令降级保活中（模组 signalingDegraded）。
     degraded: AtomicBool,
-    /// 连续心跳失败计数（软错误不计）。
-    heartbeat_failures: AtomicU32,
+    /// 会话被服务端判死时的清理钩子（由 coordinator 注入，清快照/连接态）。
+    fatal_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl SessionRuntime {
@@ -200,8 +200,13 @@ impl SessionRuntime {
             cancel,
             heartbeat_seq: AtomicU32::new(0),
             degraded: AtomicBool::new(false),
-            heartbeat_failures: AtomicU32::new(0),
+            fatal_hook: Mutex::new(None),
         }
+    }
+
+    /// 注册致命结束回调。实现方需自行切到独立任务，避免在心跳/轮询任务内自杀。
+    pub fn set_fatal_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.fatal_hook.lock().unwrap() = Some(hook);
     }
 
     pub fn cancellation(&self) -> watch::Receiver<bool> {
@@ -241,26 +246,11 @@ impl SessionRuntime {
         if !self.degraded.swap(false, Ordering::SeqCst) {
             return;
         }
-        self.heartbeat_failures.store(0, Ordering::SeqCst);
         self.net_log("info", "信令已恢复：退出降级保活，恢复正常心跳与轮询");
         self.events.emit(
             "session:state",
             json!({"state":"recovered","message":"信令已恢复"}),
         );
-    }
-
-    /// 记一次心跳失败，达阈值进降级；返回应使用的退避时长。
-    fn note_heartbeat_failure(&self, interval: Duration) -> Duration {
-        let failures = self.heartbeat_failures.fetch_add(1, Ordering::SeqCst) + 1;
-        if failures >= SIGNALING_DEGRADED_THRESHOLD {
-            self.enter_signaling_degraded();
-        }
-        if self.is_signaling_degraded() {
-            // 降级态按固定探活节奏，不再指数退避：8 次之后 30s 一探，
-            // 既有界又不会把还在跑的会话判死。
-            return SIGNALING_DEGRADED_INTERVAL;
-        }
-        heartbeat_backoff(interval, failures)
     }
 
     fn net_log(&self, level: &str, message: &str) {
@@ -307,15 +297,6 @@ impl SessionRuntime {
     /// 上层更新本机负载（0.0~1.0）。
     pub fn set_load(&self, load: f32) {
         self.config.load.set(load);
-    }
-
-    fn poll_body(&self, since: i64) -> Value {
-        json!({
-            "code": self.config.code,
-            "token": self.config.token,
-            "isHost": self.config.is_host,
-            "since": since,
-        })
     }
 
     fn next_heartbeat_seq(&self) -> i64 {
@@ -418,6 +399,10 @@ impl SessionRuntime {
         self.events
             .emit("session:state", json!({"state":"closed","message":message}));
         self.cancel();
+        let hook = self.fatal_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     pub fn net_warn(&self, message: &str) {
@@ -622,6 +607,39 @@ mod tests {
         assert!(!is_fatal_api_error(
             &APIError::new("HTTP_503", "").with_status(503)
         ));
+    }
+
+    #[test]
+    fn fatal_runs_cleanup_hook_once() {
+        use std::sync::atomic::AtomicUsize;
+        let events = EventBus::default();
+        let mut receiver = events.subscribe();
+        let runtime = SessionRuntime::new(
+            SessionId(1),
+            RuntimeConfig {
+                code: "ABC234".into(),
+                token: "tok".into(),
+                is_host: false,
+                base_url: "http://127.0.0.1:1".into(),
+                since: 0,
+                mc_player_count: Arc::new(AtomicU32::new(0)),
+                load: Arc::new(AtomicLoad::default()),
+            },
+            events.clone(),
+        );
+        let hits = Arc::new(AtomicUsize::new(0));
+        let captured = hits.clone();
+        runtime.set_fatal_hook(Arc::new(move || {
+            captured.fetch_add(1, Ordering::SeqCst);
+        }));
+        // watch 通道要有接收端，cancel() 才能把值写成 true（真实流程里由任务持有）。
+        let cancellation = runtime.cancellation();
+        runtime.fatal("ROOM_NOT_FOUND");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "判死必须触发清理钩子");
+        assert!(*cancellation.borrow(), "判死必须取消运行循环");
+        let event = receiver.try_recv().expect("必须广播 closed");
+        assert_eq!(event.event, "session:state");
+        assert_eq!(event.data["state"], "closed");
     }
 
     #[test]

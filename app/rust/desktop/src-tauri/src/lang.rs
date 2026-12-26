@@ -87,7 +87,8 @@ mod tests {
     #[test]
     fn auto_resolution_handles_regions_and_fallback() {
         let store = LangStore::load().unwrap();
-        assert_eq!(store.resolve("auto", "zh-HK")["code"], "zh_hk");
+        // 与 Go resolveLangCode 一致：zh-HK 回落到繁体（zh_tw），不直接命中 zh_hk。
+        assert_eq!(store.resolve("auto", "zh-HK")["code"], "zh_tw");
         assert_eq!(store.resolve("auto", "pt-BR")["code"], "pt_br");
         assert_eq!(store.resolve("auto", "unknown")["code"], "zh_cn");
     }

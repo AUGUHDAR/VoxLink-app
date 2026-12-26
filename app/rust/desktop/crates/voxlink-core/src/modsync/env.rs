@@ -10,9 +10,6 @@ pub const MODSYNC_PROTOCOL_VERSION: &str = "modSync.v1";
 pub const MODSYNC_SCOPE_REQUIRED: &str = "required";
 pub const MODSYNC_SCOPE_ALL: &str = "all";
 pub const MODSYNC_CAP_NAME: &str = "modSyncV1";
-pub const MODSYNC_FETCH_DEADLINE_MS: u64 = 45_000;
-pub const MODSYNC_FETCH_PER_TRY_MS: u64 = 8_000;
-pub const MODSYNC_FETCH_ATTEMPTS: usize = 30;
 
 /// One user-declared Minecraft instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,23 +121,9 @@ impl ModSyncEnvState {
         }
     }
 
-    pub fn with_env_override(mut self, env: ModSyncEnv) -> Self {
-        self.env_override = Some(env);
-        self
-    }
-
     pub fn with_default_detection(mut self, enabled: bool) -> Self {
         self.detect_default = enabled;
         self
-    }
-
-    pub fn with_probe_context(mut self, probe: ModSyncProbeContext) -> Self {
-        self.probe = probe;
-        self
-    }
-
-    pub fn probe_context(&self) -> &ModSyncProbeContext {
-        &self.probe
     }
 
     pub fn settings(&self) -> &ModSyncSettings {
@@ -271,14 +254,6 @@ pub fn modsync_base_dir_of(dir: Option<&Path>) -> PathBuf {
             .unwrap_or(Path::new("."))
             .to_path_buf()
     })
-}
-
-pub fn modsync_settings_path() -> PathBuf {
-    modsync_base_dir_of(None).join("modsync.json")
-}
-
-pub fn modsync_cache_file_for(mods_dir: &str, instance_name: &str) -> String {
-    modsync_cache_file_for_dir(None, mods_dir, instance_name)
 }
 
 pub fn modsync_cache_file_for_dir(
@@ -435,28 +410,6 @@ fn current_os() -> &'static str {
     }
 }
 
-pub fn modsync_default_mods_dir_candidates() -> Vec<PathBuf> {
-    let mut context = ModSyncDirectoryContext {
-        scan_other_drives: cfg!(target_os = "windows"),
-        ..ModSyncDirectoryContext::default()
-    };
-    if let Some(config) = dirs::config_dir() {
-        context.user_config_dir = Some(config);
-    }
-    if let Some(home) = dirs::home_dir() {
-        context.user_home_dir = Some(home);
-    }
-    let ext = crate::settings::ext_root();
-    if !ext.is_empty() {
-        context.ext_root = Some(ext.into());
-    }
-    modsync_default_mods_dir_candidates_with(current_os(), context)
-}
-
-fn leak_path(path: &Path) -> &'static Path {
-    Box::leak(path.to_path_buf().into_boxed_path())
-}
-
 fn deduplicate_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     paths
@@ -525,10 +478,6 @@ pub fn detect_default_instance_with(
         }
     }
     None
-}
-
-pub fn detect_default_instance() -> Option<ModSyncInstance> {
-    detect_default_instance_with_context(&ModSyncProbeContext::default())
 }
 
 fn detect_default_instance_with_context(probe: &ModSyncProbeContext) -> Option<ModSyncInstance> {

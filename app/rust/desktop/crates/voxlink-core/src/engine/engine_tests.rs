@@ -43,10 +43,6 @@ impl Sink {
             .map(|state| state.detail)
             .collect()
     }
-
-    fn set_room(&self, room: serde_json::Value) {
-        *self.room.lock().unwrap() = Some(room);
-    }
 }
 
 impl EngineIo for Sink {
@@ -89,12 +85,6 @@ fn quiet_knobs() -> EngineKnobs {
         punch_cycle_interval: Duration::from_millis(1),
         ..EngineKnobs::default()
     }
-}
-
-fn engine() -> (Engine, Arc<Sink>) {
-    let sink = Sink::new();
-    let engine = Engine::new(sink.clone(), quiet_knobs());
-    (engine, sink)
 }
 
 fn host_engine() -> (Engine, Arc<Sink>) {
@@ -209,6 +199,38 @@ fn teardown_resets_all_state() {
     assert!(!snap.has_session);
     assert_eq!(snap.round, 0);
     assert_eq!(snap.pred_off, 0);
+}
+
+#[test]
+fn rebind_same_room_with_new_token_is_not_ignored() {
+    let (engine, _sink) = guest_engine();
+    engine.bind_session(
+        SessionBinding::guest("AB12CD", "tok2", "peer-g")
+            .with_room(Some(json!({"code": "AB12CD", "natType": "cone"}))),
+    );
+    {
+        let state = engine.st();
+        assert!(state.bound);
+        assert_eq!(state.code, "AB12CD");
+        assert_eq!(state.token, "tok2");
+    }
+    // 完全相同的绑定仍然忽略
+    engine.bind_session(SessionBinding::guest("AB12CD", "tok2", "peer-g"));
+    assert_eq!(engine.st().token, "tok2");
+}
+
+#[test]
+fn rebind_other_session_tears_down_previous_state() {
+    let (engine, _sink) = guest_engine();
+    engine.st().guest.retry_round = 5;
+    engine.st().guest.prediction_off = 9;
+    engine.bind_session(SessionBinding::guest("CD34EF", "tok-b", "peer-g2"));
+    let state = engine.st();
+    assert!(state.bound);
+    assert_eq!(state.code, "CD34EF");
+    assert_eq!(state.token, "tok-b");
+    assert_eq!(state.guest.retry_round, 0);
+    assert_eq!(state.guest.prediction_off, 0);
 }
 
 // ---- 信令门控 ----
@@ -569,10 +591,6 @@ fn same_lan_requires_three_matching_octets() {
         "192.168.31.26",
         &["10.0.0.2".to_owned(), "192.168.31.26".to_owned()],
     ));
-    let parsed = super::engine::ipv4_from_ipconfig_text(
-        "Wireless LAN adapter Wi-Fi:\r\n   IPv4 Address. . . . . . . . . . . : 192.168.31.26\r\n",
-    );
-    assert_eq!(parsed, vec!["192.168.31.26"]);
 }
 
 // ---- 快照字段 ----
@@ -1291,4 +1309,121 @@ fn host_dispatcher_gate_follows_engine_peer_table() {
         Some(40000),
         "引擎必须真的收到房客映射"
     );
+}
+
+// ---- 直连 TCP 桥（guest_connect_via_bridge）：对齐模组 TCP 桥行为 ----
+
+/// 直连桥必须把本地 MC 的登录连接首包补发给房主 TCP 桥，并把房主回包送回 MC；
+/// 且不能因为状态 ping（本地应答）或池化的房主连接陈旧而丢掉登录会话。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_tcp_bridge_forwards_login_after_local_status_ping() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    fn login_handshake() -> Vec<u8> {
+        let mut hs = vec![0x10, 0x00, 0xfe, 0x05, 9];
+        hs.extend_from_slice(b"127.0.0.1");
+        hs.extend_from_slice(&25565u16.to_be_bytes());
+        hs.push(2);
+        hs
+    }
+
+    let _serial = crate::loopback_test_lock().await;
+    let (engine, sink) = guest_engine();
+
+    // 假房主 TCP 桥（等价模组 acceptHostConnections：每个 TCP 连接直通 MC）
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host_addr = host.local_addr().unwrap();
+    let host_task = tokio::spawn(async move {
+        let mut handled = 0usize;
+        while handled < 2 {
+            let Ok((mut conn, _)) = host.accept().await else {
+                return;
+            };
+            handled += 1;
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                let mut seen = Vec::new();
+                loop {
+                    // 模拟 MC 握手闲置超时：房主 TCP 桥 accept 后直连本地 MC，
+                    // 太久的空连接会被 MC 侧掐掉。
+                    let read = if seen.is_empty() {
+                        match tokio::time::timeout(Duration::from_millis(120), conn.read(&mut buf))
+                            .await
+                        {
+                            Ok(result) => result,
+                            Err(_) => return,
+                        }
+                    } else {
+                        conn.read(&mut buf).await
+                    };
+                    match read {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            seen.extend_from_slice(&buf[..n]);
+                            // 收到完整登录握手 + LOGIN 标记后回一句
+                            if seen.windows(5).any(|w| w == b"LOGIN") {
+                                let _ = conn.write_all(b"WELCOME").await;
+                                let _ = conn.flush().await;
+                                seen.clear();
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    engine
+        .guest_connect_via_bridge("127.0.0.1", host_addr.port() as i32)
+        .await;
+    let address = sink
+        .states()
+        .into_iter()
+        .rev()
+        .find_map(|state| {
+            if state.status == ConnStatus::Success && state.address.starts_with("127.0.0.1:") {
+                Some(state.address)
+            } else {
+                None
+            }
+        })
+        .expect("直连桥必须上报本地地址");
+
+    // 1) 列表 ping（本地应答，不消耗房主连接）
+    let mut ping = TcpStream::connect(&address).await.unwrap();
+    let mut hs_status = vec![0x10, 0x00, 0xfe, 0x05, 9];
+    hs_status.extend_from_slice(b"127.0.0.1");
+    hs_status.extend_from_slice(&host_addr.port().to_be_bytes());
+    hs_status.push(1);
+    ping.write_all(&hs_status).await.unwrap();
+    ping.write_all(&[0x01, 0x00]).await.unwrap();
+    ping.flush().await.unwrap();
+    let mut resp = [0u8; 64];
+    let n = tokio::time::timeout(Duration::from_secs(3), ping.read(&mut resp))
+        .await
+        .expect("本地 status ping 必须及时应答")
+        .unwrap();
+    assert!(n > 0, "status ping 应有应答");
+    drop(ping);
+
+    // 模拟玩家在服务器列表停留一会儿才点「加入」：旧的池化房主连接此时已被闲置超时掐死，
+    // 直连桥必须为登录会话现拨一条新房主连接，而不是拿死连接硬灌。
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // 2) 真正的登录连接：首包必须送到房主，房主回包必须回到 MC
+    let mut login = TcpStream::connect(&address).await.unwrap();
+    login.write_all(&login_handshake()).await.unwrap();
+    login.write_all(b"LOGIN").await.unwrap();
+    login.flush().await.unwrap();
+    let mut got = [0u8; 16];
+    let n = tokio::time::timeout(Duration::from_secs(3), login.read(&mut got))
+        .await
+        .expect("登录连接必须收到房主回包")
+        .unwrap();
+    assert_eq!(&got[..n], b"WELCOME", "登录回包必须原样送到本地 MC");
+    drop(login);
+
+    engine.teardown();
+    host_task.abort();
 }

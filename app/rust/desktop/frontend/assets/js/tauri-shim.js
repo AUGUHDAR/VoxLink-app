@@ -42,6 +42,13 @@
     return typeof payload === "string" ? JSON.parse(payload) : payload;
   }
 
+  function register(map, event, callback) {
+    if (typeof callback !== "function") return function () {};
+    var key = "k" + Math.random().toString(36).slice(2);
+    (map[event] || (map[event] = Object.create(null)))[key] = callback;
+    return function () { delete (map[event] || {})[key]; };
+  }
+
   function subscribe(map, event, callback) {
     if (typeof callback !== "function") return function () {};
     var key = "k" + Math.random().toString(36).slice(2);
@@ -50,9 +57,9 @@
     if (eventApi && typeof eventApi.listen === "function") {
       unlisten = eventApi.listen(event, function (nativeEvent) {
         var payload = nativeEvent && nativeEvent.payload;
-        var callbacks = (map[event] || {})[key];
-        if (!callbacks) return;
-        try { callbacks(payload); } catch (error) { console.error("event handler failed", event, error); }
+        var fn = (map[event] || {})[key];
+        if (!fn) return;
+        try { fn(payload); } catch (error) { console.error("event handler failed", event, error); }
       });
     }
     return function () {
@@ -67,6 +74,8 @@
     EventsOff: function (event) {
       var current = handlers[event];
       if (current) Object.keys(current).forEach(function (key) { delete current[key]; });
+      var drops = dropHandlers[event];
+      if (drops) Object.keys(drops).forEach(function (key) { delete drops[key]; });
     },
     EventsOnce: function (event, callback) {
       var off = subscribe(handlers, event, function (payload) {
@@ -83,12 +92,9 @@
       return Promise.resolve();
     },
     OnFileDrop: function (callback, enable) {
-      return subscribe(dropHandlers, "voxlink:file-drop", function (payload) {
+      return register(dropHandlers, "voxlink:file-drop", function (x, y, paths) {
         if (enable === false) return;
-        payload = parsePayload(payload || "{}");
-        var position = payload.position || {};
-        var paths = payload.paths || [];
-        callback(Number(position.x) || 0, Number(position.y) || 0, paths);
+        callback(Number(x) || 0, Number(y) || 0, paths || []);
       });
     },
     CanResolveFilePaths: function () { return true; },
@@ -142,9 +148,10 @@
   subscribe(handlers, "voxlink:file-drop-target", function (rawPayload) {
     var payload = parsePayload(rawPayload || "{}");
     var requestId = payload.requestId;
-    var accepted = payload.accepted === true;
-    var original = dropRequests[requestId] || {};
+    var original = dropRequests[requestId];
+    if (!original) return;
     delete dropRequests[requestId];
+    var accepted = payload.accepted === true;
     if (!accepted) return;
     var current = dropHandlers["voxlink:file-drop"];
     if (!current) return;

@@ -163,13 +163,6 @@ impl ModSyncService {
             .unwrap_or_default()
     }
 
-    pub fn set_manifest_publisher(&self, publisher: ModSyncManifestPublisher) {
-        match self.inner.publisher.write() {
-            Ok(mut current) => *current = Some(publisher),
-            Err(error) => tracing::error!(%error, "设置 ModSync 发布器失败"),
-        }
-    }
-
     pub fn clear_manifest_publisher(&self) {
         if let Ok(mut publisher) = self.inner.publisher.write() {
             *publisher = None;

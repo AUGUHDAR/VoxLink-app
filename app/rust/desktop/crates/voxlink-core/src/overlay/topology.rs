@@ -1,5 +1,4 @@
 use crate::api::{APIError, ApiClient};
-use crate::events::{ConnState, EventBus};
 use crate::overlay::overlay::{set_overlay_log, LogFn, OverlayManager, OverlayRole};
 use crate::session::{Role, SessionPhase};
 use serde_json::{json, Map, Value};
@@ -161,13 +160,11 @@ pub fn topology_run_on_main_thread(action: impl Fn() + Send + Sync + 'static) {
 pub struct TopologyClient {
     api: ApiClient,
     base_url: String,
-    events: EventBus,
     overlay: OverlayManager,
     known_generation: AtomicI32,
     optimizing: AtomicBool,
     reported_ready: AtomicBool,
     state: Mutex<TopologyState>,
-    delay: Arc<Notify>,
     callback_owner: Arc<()>,
 }
 
@@ -179,32 +176,23 @@ struct TopologyState {
     token: String,
     is_host: bool,
     node_id: String,
-    on_optimizing: Option<Arc<dyn Fn(bool) + Send + Sync>>,
-    on_data: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     cached_upstream_id: String,
     cached_downstream_id: String,
 }
 
 impl TopologyClient {
-    pub fn new(
-        api: ApiClient,
-        base_url: impl Into<String>,
-        events: EventBus,
-        log: LogFn,
-    ) -> Arc<Self> {
+    pub fn new(api: ApiClient, base_url: impl Into<String>, log: LogFn) -> Arc<Self> {
         let manager = OverlayManager::new(&topo_create_node_id(), 0, log.clone());
         // Go: defaultOverlayLog = app.netLog，指向宿主出口而非自身
         set_overlay_log(move |level, message| log(level, message));
         Arc::new(Self {
             api,
             base_url: base_url.into(),
-            events,
             overlay: manager,
             known_generation: AtomicI32::new(0),
             optimizing: AtomicBool::new(false),
             reported_ready: AtomicBool::new(false),
             state: Mutex::new(TopologyState::default()),
-            delay: Arc::new(Notify::new()),
             callback_owner: Arc::new(()),
         })
     }
@@ -450,14 +438,6 @@ impl TopologyClient {
         self.optimizing.load(Ordering::Acquire)
     }
 
-    pub fn set_on_optimizing_changed(&self, callback: impl Fn(bool) + Send + Sync + 'static) {
-        self.state.lock().unwrap().on_optimizing = Some(Arc::new(callback));
-    }
-
-    pub fn set_on_data_received(&self, callback: impl Fn(Value) + Send + Sync + 'static) {
-        self.state.lock().unwrap().on_data = Some(Arc::new(callback));
-    }
-
     pub fn known_generation(&self) -> i32 {
         self.known_generation.load(Ordering::Acquire)
     }
@@ -563,24 +543,14 @@ impl TopologyClient {
     }
 
     pub fn set_optimizing(&self, value: bool) {
-        if self.optimizing.swap(value, Ordering::AcqRel) == value {
-            return;
-        }
-        let callback = self.state.lock().unwrap().on_optimizing.clone();
-        if let Some(callback) = callback {
-            callback(value);
-        }
+        self.optimizing.store(value, Ordering::Release);
     }
 
-    fn on_data_received(&self, from: &str, priority: &str, payload: &Value) {
+    fn on_data_received(&self, from: &str, priority: &str, _payload: &Value) {
         self.overlay.rlog(
             "debug",
             format!("Received P2P data, from={from}, priority={priority}"),
         );
-        let callback = self.state.lock().unwrap().on_data.clone();
-        if let Some(callback) = callback {
-            callback(payload.clone());
-        }
     }
 
     fn on_link_signal(&self, reason: &str) {
@@ -597,33 +567,6 @@ impl TopologyClient {
             }
         }
     }
-
-    fn emit_conn_state(&self, phase: String, status: &str) {
-        let state = ConnState {
-            phase,
-            status: match status {
-                "success" => crate::events::ConnStatus::Success,
-                "failed" => crate::events::ConnStatus::Failed,
-                _ => crate::events::ConnStatus::Trying,
-            },
-            ..ConnState::default()
-        };
-        self.events.emit(
-            "conn:state",
-            serde_json::to_value(state).unwrap_or(Value::Null),
-        );
-    }
-}
-
-// 仅用于持有本客户端任务生命周期的轻量注册，不增加真实引用。
-fn arc_increment_placeholder(client: &TopologyClient) -> Arc<TopologyClient> {
-    // 调用方都是 Arc<TopologyClient>；通过全局注册表获取同一实例。
-    APP_TOPOLOGY_CLIENT
-        .lock()
-        .unwrap()
-        .clone()
-        .filter(|candidate| std::ptr::eq(candidate.as_ref(), client))
-        .expect("拓扑客户端需先安装")
 }
 
 pub fn topo_create_node_id() -> String {
@@ -708,7 +651,6 @@ pub fn topology_session_phase(role: Role) -> SessionPhase {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::EventBus;
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -729,12 +671,7 @@ mod tests {
 
     #[test]
     fn generation_gate_and_direct_fallback_are_applied() {
-        let client = TopologyClient::new(
-            ApiClient::new(),
-            "http://127.0.0.1",
-            EventBus::default(),
-            Arc::new(|_, _| {}),
-        );
+        let client = TopologyClient::new(ApiClient::new(), "http://127.0.0.1", Arc::new(|_, _| {}));
         client.install();
         client.known_generation.store(3, Ordering::Release);
         client.handle_topology_instruction(&json!({"action":"unknown","generation":3}));
@@ -795,7 +732,6 @@ mod tests {
         let client = TopologyClient::new(
             ApiClient::new(),
             format!("http://{address}"),
-            EventBus::default(),
             Arc::new(|_, _| {}),
         );
         client.install();

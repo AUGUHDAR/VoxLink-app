@@ -180,11 +180,7 @@ impl UdpForwardBridge {
 }
 
 /// 关闭信号接收端（供外部 select）。
-impl UdpForwardBridge {
-    pub fn closed_receiver(&self) -> watch::Receiver<bool> {
-        self.stop.subscribe()
-    }
-}
+impl UdpForwardBridge {}
 
 // ---- 进程级登记表（CM:164 udpForwardBridges）----
 
@@ -370,17 +366,6 @@ mod tests {
         if let Some(handler) = conn.voice_handler() {
             handler(payload);
         }
-    }
-
-    async fn wait_until(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < deadline {
-            if cond() {
-                return true;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        cond()
     }
 
     #[test]

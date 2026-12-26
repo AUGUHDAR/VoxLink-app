@@ -16,7 +16,6 @@ pub const UPDATE_GH_OWNER: &str = "AUGUHDAR";
 pub const UPDATE_GH_REPO: &str = "VoxLink-app";
 pub const UPDATE_GITEE_OWNER: &str = "AUGUHDAR";
 pub const UPDATE_GITEE_REPO: &str = "VoxLink-app";
-pub const UPDATE_HEAD_TIMEOUT: Duration = Duration::from_secs(6);
 pub const UPDATE_TOTAL_TIMEOUT: Duration = Duration::from_secs(8);
 pub const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub const UPDATE_RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -37,6 +36,13 @@ pub struct UpdateInfo {
     pub asset_name: String,
     #[serde(default, rename = "downloadUrl")]
     pub download_url: String,
+    /// 另一个发布源的同一资产下载地址：主源下载失败时自动切换
+    #[serde(
+        default,
+        rename = "fallbackDownloadUrl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fallback_download_url: Option<String>,
     #[serde(default)]
     pub notes: String,
     #[serde(default, rename = "checkedAt")]
@@ -146,6 +152,8 @@ pub struct UpdateConfig {
     pub total_timeout: Duration,
     pub download_timeout: Duration,
     pub android: bool,
+    /// 安卓更新包暂存根目录（默认取 VOXLINK_HOME/update）；测试可注入
+    pub android_update_root: Option<PathBuf>,
     pub event_sink: Option<EventSink>,
 }
 
@@ -165,7 +173,7 @@ impl Default for UpdateConfig {
             github_api: format!("https://api.github.com/repos/{UPDATE_GH_OWNER}/{UPDATE_GH_REPO}/releases/latest"),
             gitee_api: format!("https://gitee.com/api/v5/repos/{UPDATE_GITEE_OWNER}/{UPDATE_GITEE_REPO}/releases/latest"),
             total_timeout: UPDATE_TOTAL_TIMEOUT, download_timeout: UPDATE_DOWNLOAD_TIMEOUT,
-            android: cfg!(target_os = "android"), event_sink: None,
+            android: cfg!(target_os = "android"), android_update_root: None, event_sink: None,
         }
     }
 }
@@ -241,14 +249,6 @@ impl UpdateManager {
     }
 
     pub async fn check_update(&self) -> UpdateInfo {
-        if self.config.android {
-            return UpdateInfo {
-                current: self.config.current_version.clone(),
-                checked_at: unix_seconds(),
-                error: Some("安卓版请在 GitHub Releases 检查新版本".to_owned()),
-                ..UpdateInfo::default()
-            };
-        }
         {
             let mut checking = self.checking.lock().await;
             if *checking {
@@ -257,7 +257,7 @@ impl UpdateManager {
             *checking = true;
             self.state.lock().await.phase = UpdatePhase::Checking;
         }
-        let result = race_latest(
+        let result = race_latest_views(
             &self.client,
             &self.config.github_api,
             &self.config.gitee_api,
@@ -270,7 +270,7 @@ impl UpdateManager {
             ..UpdateInfo::default()
         };
         match result {
-            Ok(view) => {
+            Ok((view, secondary)) => {
                 info.version = view.tag.clone();
                 info.notes = view.notes.clone();
                 info.source = view.source.clone();
@@ -278,8 +278,35 @@ impl UpdateManager {
                 if let Some(asset) = pick_asset(&view.assets, self.config.target) {
                     info.asset_name = asset.name.clone();
                     info.download_url = asset.url.clone();
-                    info.expected_sha256 = asset.sha256.clone();
                     info.asset_size = (asset.size > 0).then_some(asset.size);
+                    if let Some(other) = secondary
+                        .as_ref()
+                        .filter(|other| parse_semver(&other.tag) == parse_semver(&view.tag))
+                    {
+                        info.fallback_download_url = other
+                            .assets
+                            .iter()
+                            .find(|candidate| candidate.name == asset.name)
+                            .or_else(|| pick_asset(&other.assets, self.config.target))
+                            .map(|candidate| candidate.url.clone())
+                            .filter(|url| !url.is_empty() && *url != asset.url);
+                    }
+                    let mut checksum = asset.sha256.clone();
+                    if checksum.is_none() {
+                        checksum = resolve_manifest_checksum(
+                            &self.client,
+                            &view,
+                            secondary.as_ref(),
+                            &asset.name,
+                            self.config.total_timeout,
+                        )
+                        .await;
+                    }
+                    info.expected_sha256 = checksum;
+                    if info.available && info.expected_sha256.is_none() {
+                        info.error =
+                            Some("发布源未提供 SHA256 校验值（已阻止未校验更新）".to_owned());
+                    }
                 } else if info.available {
                     info.error = Some(format!(
                         "发布包缺少当前平台资产({}-{})",
@@ -394,6 +421,14 @@ impl UpdateManager {
                 ));
             }
         };
+        if self.config.android {
+            // 安卓不替换可执行文件，交给系统安装器；包留在 Ready 便于用户取消后重试
+            *self.installing.lock().await = false;
+            return Ok(json!({
+                "android": true,
+                "apkPath": staged.to_string_lossy(),
+            }));
+        }
         let expected = match snapshot
             .info
             .expected_sha256
@@ -609,7 +644,7 @@ fn assets_checksum_map(value: &Value) -> BTreeMap<String, String> {
     if let Some(files) = value.get("files").and_then(Value::as_array) {
         for file in files {
             if let Some(name) = file.get("name").and_then(Value::as_str) {
-                if ["SHA256SUMS.txt", "checksums.txt", "sha256sums.txt"].contains(&name) {
+                if is_checksum_manifest_name(name) {
                     if let Some(content) = file.get("content").and_then(Value::as_str) {
                         map.insert(name.to_owned(), content.to_owned());
                     }
@@ -620,11 +655,19 @@ fn assets_checksum_map(value: &Value) -> BTreeMap<String, String> {
     map
 }
 
+fn is_checksum_manifest_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".txt")
+        && (lower == "sha256sums.txt"
+            || lower == "checksums.txt"
+            || lower.starts_with("sha256sums-")
+            || lower.starts_with("sha256sums_"))
+}
+
 fn checksum_asset(map: &BTreeMap<String, String>, name: &str) -> Option<String> {
-    ["SHA256SUMS.txt", "checksums.txt", "sha256sums.txt"]
-        .iter()
-        .find_map(|file| map.get(*file))
-        .and_then(|text| checksum_asset_in_text(text, name))
+    map.iter()
+        .filter(|(file, _)| is_checksum_manifest_name(file))
+        .find_map(|(_, text)| checksum_asset_in_text(text, name))
 }
 
 fn checksum_asset_in_text(text: &str, name: &str) -> Option<String> {
@@ -642,11 +685,63 @@ pub fn normalize_sha256(value: &str) -> Option<String> {
 }
 
 pub fn pick_asset(assets: &[ReleaseAsset], target: PlatformTarget) -> Option<&ReleaseAsset> {
+    if target.os == "android" {
+        return assets
+            .iter()
+            .find(|asset| {
+                asset.name.starts_with("VoxLink-App-android-v")
+                    && asset.name.ends_with(".apk")
+                    && !asset.name.contains("TEST")
+            })
+            .or_else(|| {
+                assets.iter().find(|asset| {
+                    asset.name.contains("android")
+                        && asset.name.ends_with(".apk")
+                        && !asset.name.contains("TEST")
+                })
+            });
+    }
     let exact = target.asset_name();
     assets.iter().find(|asset| asset.name == exact).or_else(|| {
         let prefix = format!("VoxLink-UI-{}-{}", target.os, target.arch);
         assets.iter().find(|asset| asset.name.starts_with(&prefix))
     })
+}
+
+async fn resolve_manifest_checksum(
+    client: &reqwest::Client,
+    primary: &ReleaseView,
+    secondary: Option<&ReleaseView>,
+    asset_name: &str,
+    timeout: Duration,
+) -> Option<String> {
+    for view in std::iter::once(primary).chain(secondary) {
+        let Some(manifest) = view
+            .assets
+            .iter()
+            .find(|asset| is_checksum_manifest_name(&asset.name))
+        else {
+            continue;
+        };
+        let Ok(response) = client
+            .get(&manifest.url)
+            .timeout(timeout.min(Duration::from_secs(4)))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if response.status() != 200 {
+            continue;
+        }
+        let Ok(text) = response.text().await else {
+            continue;
+        };
+        if let Some(digest) = checksum_asset_in_text(&text, asset_name) {
+            return Some(digest);
+        }
+    }
+    None
 }
 
 /// 与 Go 一样容忍前导 v 与非数字段。
@@ -669,37 +764,116 @@ pub fn version_newer(remote: &str, local: &str) -> bool {
     parse_semver(remote) > parse_semver(local)
 }
 
+/// 并行探测 GitHub / Gitee：任一源先返回就先可用，给另一源短暂宽限比拼版本，
+/// 避免慢源把整个检查拖死；两边都慢时在总超时内返回已拿到的结果。
+pub async fn race_latest_views(
+    client: &reqwest::Client,
+    github_url: &str,
+    gitee_url: &str,
+    timeout: Duration,
+) -> Result<(ReleaseView, Option<ReleaseView>), String> {
+    let source_timeout = timeout.min(Duration::from_secs(4));
+    let github = probe_source(client, github_url, "github", source_timeout);
+    let gitee = probe_source(client, gitee_url, "gitee", source_timeout);
+    tokio::pin!(github);
+    tokio::pin!(gitee);
+
+    let mut github_done = false;
+    let mut gitee_done = false;
+    let mut github_view = None;
+    let mut gitee_view = None;
+    let mut best: Option<ReleaseView> = None;
+    let mut last_error: Option<String> = None;
+    let mut first_source: Option<&'static str> = None;
+    let mut grace_armed = false;
+
+    let grace = tokio::time::sleep(Duration::from_millis(900));
+    tokio::pin!(grace);
+    let deadline_fut = tokio::time::sleep_until(tokio::time::Instant::now() + timeout);
+    tokio::pin!(deadline_fut);
+
+    loop {
+        if github_done && gitee_done {
+            break;
+        }
+        tokio::select! {
+            outcome = &mut github, if !github_done => {
+                github_done = true;
+                let view = absorb_probe(outcome, &mut best, &mut last_error);
+                if view.is_some() && first_source.is_none() {
+                    first_source = Some("github");
+                }
+                github_view = view;
+            }
+            outcome = &mut gitee, if !gitee_done => {
+                gitee_done = true;
+                let view = absorb_probe(outcome, &mut best, &mut last_error);
+                if view.is_some() && first_source.is_none() {
+                    first_source = Some("gitee");
+                }
+                gitee_view = view;
+            }
+            _ = &mut grace, if grace_armed => break,
+            _ = &mut deadline_fut => break,
+        }
+        if best.is_some() && !grace_armed {
+            grace_armed = true;
+        }
+    }
+
+    let choose_gitee = match (&github_view, &gitee_view) {
+        (Some(github), Some(gitee)) => {
+            version_newer(&gitee.tag, &github.tag)
+                || (parse_semver(&gitee.tag) == parse_semver(&github.tag)
+                    && first_source == Some("gitee"))
+        }
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    match (github_view, gitee_view) {
+        (Some(github), Some(gitee)) if choose_gitee => Ok((gitee, Some(github))),
+        (Some(github), Some(gitee)) => Ok((github, Some(gitee))),
+        (Some(github), None) => Ok((github, None)),
+        (None, Some(gitee)) => Ok((gitee, None)),
+        (None, None) => Err(last_error.unwrap_or_else(|| "无可用的发布源".to_owned())),
+    }
+}
+
+fn absorb_probe(
+    outcome: ProbeOutcome,
+    best: &mut Option<ReleaseView>,
+    last_error: &mut Option<String>,
+) -> Option<ReleaseView> {
+    match outcome {
+        ProbeOutcome::Hit(view) => {
+            if best
+                .as_ref()
+                .is_none_or(|current: &ReleaseView| version_newer(&view.tag, &current.tag))
+            {
+                *best = Some(view.clone());
+            }
+            Some(view)
+        }
+        ProbeOutcome::Miss(error) => {
+            *last_error = Some(error);
+            None
+        }
+        ProbeOutcome::Timeout => {
+            *last_error = Some("发布源请求超时".to_owned());
+            None
+        }
+    }
+}
+
 pub async fn race_latest(
     client: &reqwest::Client,
     github_url: &str,
     gitee_url: &str,
     timeout: Duration,
 ) -> Result<ReleaseView, String> {
-    let total = tokio::time::timeout(timeout, async {
-        let github = probe_source(client, github_url, "github", timeout);
-        let gitee = probe_source(client, gitee_url, "gitee", timeout);
-        let (github, gitee) = tokio::join!(github, gitee);
-        let mut best = None;
-        let mut last_error = None;
-        for outcome in [github, gitee] {
-            match outcome {
-                ProbeOutcome::Hit(view) => {
-                    if best
-                        .as_ref()
-                        .is_none_or(|current: &ReleaseView| version_newer(&view.tag, &current.tag))
-                    {
-                        best = Some(view);
-                    }
-                }
-                ProbeOutcome::Miss(error) => last_error = Some(error),
-                ProbeOutcome::Timeout => last_error = Some("两个源都超时".to_owned()),
-            }
-        }
-        best.ok_or_else(|| last_error.unwrap_or_else(|| "无可用的发布源".to_owned()))
-    })
-    .await
-    .unwrap_or_else(|_| Err("两个源都超时".to_owned()));
-    total
+    race_latest_views(client, github_url, gitee_url, timeout)
+        .await
+        .map(|(view, _)| view)
 }
 
 async fn download_verify_stage(
@@ -709,41 +883,111 @@ async fn download_verify_stage(
     executable: Option<&Path>,
     state: &std::sync::Weak<tokio::sync::Mutex<UpdateState>>,
 ) -> Result<(PathBuf, PathBuf), String> {
-    let current = executable
-        .filter(|path| !path.as_os_str().is_empty())
-        .ok_or("EXE_PATH: 可执行文件路径未知")?
-        .to_owned();
     let expected = info
         .expected_sha256
         .as_deref()
         .and_then(normalize_sha256)
         .ok_or("SHA256: 发布元数据缺少有效校验值")?;
-    let temp_dir = unique_temp_dir("voxlink-upd-")?;
-    let downloaded = temp_dir.join("update.download");
-    download_file(
-        &info.download_url,
-        &downloaded,
-        info.asset_size,
-        config.download_timeout,
-        client,
-        state,
-    )
-    .await
-    .map_err(|error| format!("DOWNLOAD: {error}"))?;
-    if sha256_file(&downloaded)? != expected {
-        return Err("SHA256: 更新资产校验失败".to_owned());
+    let current = executable
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    if !config.android && current.is_none() {
+        return Err("EXE_PATH: 可执行文件路径未知".to_owned());
     }
+    let mut urls: Vec<&str> = Vec::new();
+    for url in [
+        Some(info.download_url.as_str()),
+        info.fallback_download_url.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !url.is_empty() && !urls.contains(&url) {
+            urls.push(url);
+        }
+    }
+    if urls.is_empty() {
+        return Err("DOWNLOAD: 更新地址为空".to_owned());
+    }
+    let temp_dir = unique_temp_dir("voxlink-upd-")?;
+    let mut downloaded = temp_dir.join("update.download");
+    let mut verified = false;
+    let mut last_error = String::new();
+    for (index, url) in urls.iter().enumerate() {
+        let candidate = temp_dir.join(format!("update-{index}.download"));
+        match download_file(url, &candidate, info.asset_size, config, client, state).await {
+            Ok(()) => match sha256_file(&candidate) {
+                Ok(actual) if actual == expected => {
+                    downloaded = candidate;
+                    verified = true;
+                    break;
+                }
+                Ok(_) => {
+                    last_error = "SHA256: 更新资产校验失败".to_owned();
+                }
+                Err(error) => {
+                    last_error = format!("SHA256: {error}");
+                }
+            },
+            Err(error) => {
+                last_error = format!("DOWNLOAD: {error}");
+            }
+        }
+    }
+    if !verified {
+        let _ = fs::remove_dir_all(&temp_dir);
+        return Err(if last_error.is_empty() {
+            "SHA256: 更新资产校验失败".to_owned()
+        } else {
+            last_error
+        });
+    }
+    if config.android {
+        let root = config
+            .android_update_root
+            .clone()
+            .or_else(|| {
+                std::env::var_os("VOXLINK_HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| std::env::temp_dir().join("voxlink"));
+        let update_dir = root.join("update");
+        fs::create_dir_all(&update_dir).map_err(|error| format!("STAGE: {error}"))?;
+        let name = sanitize_update_filename(&info.asset_name);
+        let staged = update_dir.join(name);
+        if staged.exists() {
+            let _ = fs::remove_file(&staged);
+        }
+        copy_file(&downloaded, &staged).map_err(|error| format!("STAGE: {error}"))?;
+        let _ = fs::remove_dir_all(&temp_dir);
+        return Ok((PathBuf::new(), staged));
+    }
+    let current = current.ok_or("EXE_PATH: 可执行文件路径未知")?;
     let staged = PathBuf::from(format!("{}.new", current.to_string_lossy()));
     copy_file(&downloaded, &staged).map_err(|error| format!("STAGE: {error}"))?;
     let _ = fs::remove_dir_all(&temp_dir);
     Ok((current, staged))
 }
 
+fn sanitize_update_filename(asset_name: &str) -> String {
+    let cleaned: String = asset_name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        .collect();
+    let lowered = cleaned.to_ascii_lowercase();
+    if lowered.ends_with(".apk") && cleaned.len() > 4 {
+        cleaned
+    } else {
+        "VoxLink-update.apk".to_owned()
+    }
+}
+
 async fn download_file(
     url: &str,
     destination: &Path,
     expected_size: Option<u64>,
-    timeout: Duration,
+    config: &UpdateConfig,
     client: &reqwest::Client,
     state: &std::sync::Weak<tokio::sync::Mutex<UpdateState>>,
 ) -> Result<(), String> {
@@ -752,7 +996,7 @@ async fn download_file(
     let mut response = client
         .get(url)
         .headers(headers)
-        .timeout(timeout)
+        .timeout(config.download_timeout)
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -776,6 +1020,7 @@ async fn download_file(
                 progress = next;
                 if let Some(state) = state.upgrade() {
                     state.lock().await.progress = next;
+                    emit(config, "update:progress", json!({"progress": next}));
                 }
             }
         }

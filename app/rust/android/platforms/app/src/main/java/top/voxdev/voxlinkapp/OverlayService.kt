@@ -12,14 +12,15 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -29,7 +30,6 @@ import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.Interpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -37,7 +37,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -46,10 +45,10 @@ import org.json.JSONObject
  * 与「跳转工具」的根本区别：面板里就地发起建房、加房、浏览大厅、看连接地址，
  * 全程不需要回到主界面。
  *
- * 两态设计：
- *   - **收起态**：贴边竖长条 32×72dp，内含方形 logo + 状态点。点击展开。
- *   - **展开态**：Tab 分页面板（建房/加房/大厅/房内），每页只放该页该有的东西。
- *     Tab 而非一页平铺——把 10+ 个字段塞一页，玩家第一眼就问"这页到底是干嘛的"。
+ * 三态设计：
+ *   - **细条 BAR**：贴边 10×44dp 细小竖条，不遮挡画面，点一下变成方形图标。
+ *   - **图标 ICON**：48×48dp 方形 VoxLink 图标，再点一下展开面板；贴边 1 秒自动收回细条。
+ *   - **展开 PANEL**：Tab 分页面板（建房/加房/大厅/房内），收起后回到细条态。
  *
  * 双窗口架构：竖条与面板各占一个 WindowManager 窗口。
  * 单全屏 root 容器在 TYPE_APPLICATION_OVERLAY 下会与子 View 争抢触摸（实测点击无响应），
@@ -63,16 +62,22 @@ class OverlayService : Service() {
     private lateinit var theme: OverlayTheme
 
     // ---- 窗口与根视图 ----
-    private var bubbleWin: LinearLayout? = null
+    private var bubbleWin: FrameLayout? = null
     private var panelWin: FrameLayout? = null
-    private var bubble: LinearLayout? = null
+    private var bubble: FrameLayout? = null
     private var panel: FrameLayout? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
 
-    // ---- 收起态视觉件 ----
-    private var bubbleContent: View? = null
+    // ---- 收起态三态：BAR(细条) → ICON(方形图标) → 展开面板 ----
+    private var bubbleMode = BubbleMode.BAR
+    private var barView: FrameLayout? = null
+    private var iconView: LinearLayout? = null
+    private var barGrip: View? = null
     private var dot: View? = null
+    private var bubbleWidthPx = 0
+    private var bubbleHeightPx = 0
+    private var autoRetract: Runnable? = null
 
     // ---- 展开态：Tab 骨架 ----
     private var tabBar: LinearLayout? = null
@@ -91,11 +96,14 @@ class OverlayService : Service() {
     private var foreground = false
     private var foregroundAt = 0L
     private var polling = false
-    private var inRoom = false
-    private var sessionState = ""
-    private var roomCode = ""
+    private var session = OverlaySession()
+    private var conn = OverlayConn()
+    private var refreshEpoch = 0L
+    private var latestConnEpoch = 0L
+    private var refreshInFlight = false
+    private var refreshQueued = false
+    private var autoRoomOnExpand = false
     private var lastHostPort = 25565
-    private var actionsBuilt = false
 
     // ---- 位置 ----
     private var screenW = 0
@@ -158,6 +166,11 @@ class OverlayService : Service() {
     private var phaseView: TextView? = null
     private var connDetail: TextView? = null
     private var roomSettingsHost: LinearLayout? = null
+    private var settingsNameInput: EditText? = null
+    private var settingsVisSwitch: TextView? = null
+    private var settingsNameDirty = false
+    private var settingsVisDirty = false
+    private var settingsSyncing = false
 
     override fun onCreate() {
         super.onCreate()
@@ -181,6 +194,7 @@ class OverlayService : Service() {
             foreground = true
             if (attached) {
                 collapse(animate = false)
+                setBubbleMode(BubbleMode.BAR)
                 detach()
             }
             foregroundAt = SystemClock.elapsedRealtime()
@@ -223,7 +237,6 @@ class OverlayService : Service() {
      * 底部被推出屏幕。这个 API 拿到的就是窗口真实可用边界。
      */
     private fun refreshScreenSize() {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val bounds = if (android.os.Build.VERSION.SDK_INT >= 30) {
             wm.currentWindowMetrics.bounds
         } else {
@@ -260,21 +273,29 @@ class OverlayService : Service() {
         return minOf(theme.dp(PANEL_CONTENT_MAX_DP), room)
     }
 
+    /** 品牌 logo；drawable 缺失时退回系统图标。 */
+    private fun brandLogo(): ImageView = ImageView(this).apply {
+        val id = resources.getIdentifier("ic_voxlink", "drawable", packageName)
+        setImageResource(if (id != 0) id else android.R.drawable.ic_menu_share)
+    }
+
     private fun buildViews() {
         refreshScreenSize()
 
         buildBubble()
         buildPanel()
 
-        bubbleX = screenW - theme.dp(BAR_W_DP + 4)
-        // 横屏时屏幕矮：把长条放在偏上的 35%，避免压到底部手势区
+        bubbleX = OverlayFormat.snapX(screenW, theme.dp(OverlayFormat.BAR_W_DP), screenW, theme.dp(OverlayFormat.EDGE_MARGIN_DP))
+        // 横屏时屏幕矮：放在偏上的 35%，避免压到底部手势区
         bubbleY = (screenH * if (isLandscape()) 0.35 else 0.42).toInt()
+        bubbleMode = BubbleMode.BAR
+        bubbleWidthPx = theme.dp(OverlayFormat.BAR_W_DP)
+        bubbleHeightPx = theme.dp(OverlayFormat.BAR_H_DP)
 
         bubbleParams = WindowManager.LayoutParams(
-            theme.dp(BAR_W_DP), theme.dp(BAR_H_DP),
+            bubbleWidthPx, bubbleHeightPx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
 
@@ -293,55 +314,71 @@ class OverlayService : Service() {
     }
 
     /**
-     * 收起态：竖向小长条（32×72dp），方形 logo 在上、状态点在下。
-     * 与方形品牌图一致（旧版是圆形球，把方形图硬塞圆里切角）。
+     * 收起态三态中的前两态共用同一个窗口：
+     *   BAR  = 10×44dp 细小竖条（半透明底 + 状态色细线），不遮挡游戏；
+     *   ICON = 48×48dp 方形 VoxLink 图标（logo + 状态点）。
+     * 窗口自身只做触摸/拖动容器，子视图切换可见性，尺寸随模式更新。
      */
     private fun buildBubble() {
-        val w = theme.dp(BAR_W_DP)
-        val h = theme.dp(BAR_H_DP)
-
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            // 竖长条：圆角 14dp（不是胶囊），保持"方"的观感
-            background = theme.roundRect(0xF2FFFFFF.toInt(), 14, 1, 0x1A000000)
+        val host = FrameLayout(this).apply {
             isClickable = true
             isFocusable = false
+        }
+
+        val bar = FrameLayout(this).apply {
+            background = theme.roundRect(0xCCFFFFFF.toInt(), 5, 1, 0x1F000000)
+            elevation = theme.dp(2).toFloat()
+        }
+        val grip = View(this)
+        val gripW = theme.dp(3)
+        val gripH = theme.dp(24)
+        bar.addView(grip, FrameLayout.LayoutParams(gripW, gripH).apply {
+            gravity = Gravity.CENTER
+        })
+        barGrip = grip
+
+        val icon = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = theme.roundRect(0xF2FFFFFF.toInt(), 14, 1, 0x1A000000)
             elevation = theme.dp(3).toFloat()
         }
-
-        val logo = ImageView(this)
-        try {
-            logo.setImageResource(resources.getIdentifier("ic_voxlink", "drawable", packageName))
-        } catch (_: Exception) {
-            logo.setImageResource(android.R.drawable.ic_menu_share)
-        }
-        val ls = theme.dp(20)
-        col.addView(logo, LinearLayout.LayoutParams(ls, ls).apply {
+        val logo = brandLogo()
+        val ls = theme.dp(28)
+        icon.addView(logo, LinearLayout.LayoutParams(ls, ls).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            bottomMargin = theme.dp(6)
+        })
+        val statusDot = View(this)
+        dot = statusDot
+        icon.addView(statusDot, LinearLayout.LayoutParams(theme.dp(7), theme.dp(7)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = theme.dp(3)
         })
 
-        dot = View(this)
+        barView = bar
+        iconView = icon
+        host.addView(bar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        host.addView(icon, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        bubbleWin = host
+        bubble = host
+        applyBubbleModeVisual()
         setDot(theme.inkMuted)
-        val ds = theme.dp(7)
-        col.addView(dot, LinearLayout.LayoutParams(ds, ds).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        })
 
-        bubbleContent = col
-        bubbleWin = col
-        bubble = col
-
-        col.setOnTouchListener { _, e ->
+        host.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    refreshScreenSize()
                     downX = e.rawX
                     downY = e.rawY
                     startX = bubbleX
                     startY = bubbleY
                     dragging = false
                     cancelBubbleMove()
+                    cancelAutoRetract()
                     true
                 }
 
@@ -354,17 +391,14 @@ class OverlayService : Service() {
                         dragging = true
                     }
                     if (dragging) {
-                        bubbleX = clamp(
-                            startX + dx.toInt(), 0,
-                            maxOf(0, screenW - theme.dp(BAR_W_DP))
-                        )
-                        bubbleY = clamp(
-                            startY + dy.toInt(), 0,
-                            maxOf(0, screenH - theme.dp(BAR_H_DP))
-                        )
-                        bubbleParams!!.x = bubbleX
-                        bubbleParams!!.y = bubbleY
-                        safeUpdate(bubbleWin, bubbleParams)
+                        val margin = theme.dp(OverlayFormat.EDGE_MARGIN_DP)
+                        bubbleX = OverlayFormat.clampX(startX + dx.toInt(), bubbleWidthPx, screenW, margin)
+                        bubbleY = OverlayFormat.clampY(startY + dy.toInt(), bubbleHeightPx, screenH, margin)
+                        bubbleParams?.let {
+                            it.x = bubbleX
+                            it.y = bubbleY
+                            safeUpdate(bubbleWin, it)
+                        }
                     }
                     true
                 }
@@ -373,20 +407,77 @@ class OverlayService : Service() {
                     if (dragging) {
                         snapToEdge()
                     } else {
-                        // 收起态始终完整可见（不藏进屏幕），点一下就直接展开
-                        expand()
+                        onBubbleClick()
                     }
                     true
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
                     if (dragging) snapToEdge()
+                    else if (bubbleMode == BubbleMode.ICON) armAutoRetract()
                     true
                 }
 
                 else -> false
             }
         }
+    }
+
+    private fun onBubbleClick() {
+        if (bubbleMode == BubbleMode.BAR) {
+            setBubbleMode(BubbleMode.ICON)
+            armAutoRetract()
+        } else {
+            cancelAutoRetract()
+            expand()
+        }
+    }
+
+    private fun applyBubbleModeVisual() {
+        val showIcon = bubbleMode == BubbleMode.ICON
+        barView?.visibility = if (showIcon) View.GONE else View.VISIBLE
+        iconView?.visibility = if (showIcon) View.VISIBLE else View.GONE
+        val (wDp, hDp) = OverlayFormat.bubbleSizeDp(bubbleMode)
+        bubbleWidthPx = theme.dp(wDp)
+        bubbleHeightPx = theme.dp(hDp)
+    }
+
+    private fun setBubbleMode(mode: BubbleMode) {
+        if (bubbleMode == mode && bubbleWidthPx > 0) {
+            if (mode == BubbleMode.ICON) armAutoRetract() else cancelAutoRetract()
+            return
+        }
+        refreshScreenSize()
+        val margin = theme.dp(OverlayFormat.EDGE_MARGIN_DP)
+        val oldW = if (bubbleWidthPx > 0) bubbleWidthPx else theme.dp(OverlayFormat.BAR_W_DP)
+        val goLeft = bubbleX + oldW / 2 < screenW / 2
+        bubbleMode = mode
+        applyBubbleModeVisual()
+        bubbleX = if (goLeft) margin else maxOf(margin, screenW - bubbleWidthPx - margin)
+        bubbleY = OverlayFormat.clampY(bubbleY, bubbleHeightPx, screenH, margin)
+        bubbleParams?.let {
+            it.width = bubbleWidthPx
+            it.height = bubbleHeightPx
+            it.x = bubbleX
+            it.y = bubbleY
+            if (attached && bubbleWin?.parent != null) safeUpdate(bubbleWin, it)
+        }
+        if (mode == BubbleMode.ICON) armAutoRetract() else cancelAutoRetract()
+    }
+
+    private fun armAutoRetract() {
+        cancelAutoRetract()
+        val task = Runnable {
+            autoRetract = null
+            if (!expanded && bubbleMode == BubbleMode.ICON) setBubbleMode(BubbleMode.BAR)
+        }
+        autoRetract = task
+        ui.postDelayed(task, OverlayFormat.AUTO_RETRACT_MS)
+    }
+
+    private fun cancelAutoRetract() {
+        autoRetract?.let { ui.removeCallbacks(it) }
+        autoRetract = null
     }
 
     /** 展开态：Tab 骨架 + 内容宿主。每个 Tab 页独立懒构建。 */
@@ -418,11 +509,7 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val logo = ImageView(this)
-        try {
-            logo.setImageResource(resources.getIdentifier("ic_voxlink", "drawable", packageName))
-        } catch (_: Exception) {
-        }
+        val logo = brandLogo()
         val ls = theme.dp(18)
         brand.addView(logo, LinearLayout.LayoutParams(ls, ls))
         val brandName = TextView(this).apply {
@@ -644,7 +731,7 @@ class OverlayService : Service() {
             t?.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
         // 房内页只在有房时可用：无房时灰掉但仍可点进去看说明
-        tabRoom?.alpha = if (inRoom) 1f else 0.45f
+        tabRoom?.alpha = if (session.inRoom) 1f else 0.45f
         applyTabIndicator()
     }
 
@@ -671,16 +758,7 @@ class OverlayService : Service() {
     /* ==================== 建房页 ==================== */
 
     private fun buildCreatePage(): ScrollView {
-        val scroll = newScroll()
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            // 页面内容统一内边距，内部元素不再各自加左右 margin。
-            // 这样 MATCH_PARENT 的子项永远落在面板内，不会出现按钮被右边缘裁掉。
-            setPadding(theme.dp(PAGE_PAD), 0, theme.dp(PAGE_PAD), theme.dp(PAGE_PAD))
-        }
-        scroll.addView(col, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ))
+        val (scroll, col) = newPageScroll()
 
         // ---- 必填 ----
         val required = theme.card()
@@ -690,7 +768,7 @@ class OverlayService : Service() {
         etName = theme.input("例如：小明的大厅")
         required.addView(etName)
 
-        required.addView(theme.fieldLabel("本地 MC 端口"))
+        required.addView(theme.fieldLabel("游戏端口"))
         val portRow = theme.row()
         etPort = theme.input("25565", InputType.TYPE_CLASS_NUMBER).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -705,7 +783,7 @@ class OverlayService : Service() {
         }
         portRow.addView(btnDetectPort)
         required.addView(portRow)
-        portHint = theme.hint("点「检测」自动找本机正在监听的 MC 端口")
+        portHint = theme.hint("点「检测」自动找本机正在监听的游戏端口")
         required.addView(portHint)
         col.addView(required)
 
@@ -812,17 +890,19 @@ class OverlayService : Service() {
             showCreateError("先填房间名")
             return
         }
-        val portStr = etPort?.text?.toString()?.trim().orEmpty()
-        val port = portStr.toIntOrNull()
-        if (port == null) {
-            showCreateError("端口要填数字")
-            return
-        }
-        if (port < 1024 || port > 65535) {
-            showCreateError("端口需在 1024–65535 之间")
-            return
+        val port = when (val check = OverlayFormat.checkHostPort(etPort?.text?.toString().orEmpty())) {
+            is PortCheck.Valid -> check.port
+            PortCheck.NotNumber -> {
+                showCreateError("端口要填数字")
+                return
+            }
+            PortCheck.OutOfRange -> {
+                showCreateError("端口需在 1024–65535 之间")
+                return
+            }
         }
         lastHostPort = port
+        val createdVisible = chkVisible?.tag as? Boolean ?: true
         hideCreateError()
         btnCreateSubmit?.isEnabled = false
         btnCreateSubmit?.text = "建房中…"
@@ -834,21 +914,28 @@ class OverlayService : Service() {
             put("category", selectedCategory)
             put("loader", selectedLoader.ifEmpty { "unknown" })
             put("gameVersion", etVersion?.text?.toString()?.trim().orEmpty().ifEmpty { "unknown" })
-            put("visible", chkVisible?.tag as? Boolean ?: true)
+            put("visible", createdVisible)
         }
         OverlayApi.post(this, "CreateRoom", body.toString(), notifyError = true) { result ->
             btnCreateSubmit?.isEnabled = true
             btnCreateSubmit?.text = "立即建房"
             if (result == null) {
-                showCreateError(lastApiError ?: "建房失败：端口是否已开放？该端口没有 MC 在监听？")
+                showCreateError(lastApiError ?: "建房失败：端口是否已开放？该端口没有游戏在监听？")
                 return@post
             }
             // CreateRoom 返回顶层 {code,hostToken,name,...}（见 session/coordinator.rs），
             // 不是嵌套 room 对象。取错层级会让提示恒为空房号。
             val code = OverlayApi.str(result, "code")
             Toast.makeText(this, "房间已创建 $code", Toast.LENGTH_SHORT).show()
-            inRoom = true
-            refresh()
+            setLocalSession(
+                OverlaySession(
+                    state = "hosting",
+                    code = code,
+                    name = OverlayApi.str(result, "name"),
+                    visible = createdVisible
+                )
+            )
+            refresh(force = true)
             switchTab(TAB_ROOM)
         }
     }
@@ -866,7 +953,7 @@ class OverlayService : Service() {
     private fun detectPort() {
         btnDetectPort?.isEnabled = false
         btnDetectPort?.text = "…"
-        portHint?.text = "正在检测本机 MC 端口…"
+        portHint?.text = "正在检测本机游戏端口…"
         OverlayApi.post(this, "DetectMcPorts", "{}") { data ->
             btnDetectPort?.isEnabled = true
             btnDetectPort?.text = "检测"
@@ -877,7 +964,7 @@ class OverlayService : Service() {
             }
             val arr = data.optJSONArray("ports")
             if (arr == null || arr.length() == 0) {
-                portHint?.text = "没找到正在监听的 MC 端口。先在游戏里开好局域网，再点检测"
+                portHint?.text = "没找到正在监听的游戏端口。先在游戏里开好局域网，再点检测"
                 portHint?.setTextColor(theme.warn)
                 return@post
             }
@@ -897,16 +984,7 @@ class OverlayService : Service() {
     /* ==================== 加房页 ==================== */
 
     private fun buildJoinPage(): ScrollView {
-        val scroll = newScroll()
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            // 页面内容统一内边距，内部元素不再各自加左右 margin。
-            // 这样 MATCH_PARENT 的子项永远落在面板内，不会出现按钮被右边缘裁掉。
-            setPadding(theme.dp(PAGE_PAD), 0, theme.dp(PAGE_PAD), theme.dp(PAGE_PAD))
-        }
-        scroll.addView(col, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ))
+        val (scroll, col) = newPageScroll()
 
         val card = theme.card()
         card.addView(theme.sectionLabel("输入 6 位房号"))
@@ -936,7 +1014,7 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        for (i in 0 until 6) {
+        for (i in 0 until OverlayFormat.ROOM_CODE_LEN) {
             val e = EditText(this).apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
@@ -952,7 +1030,7 @@ class OverlayService : Service() {
                     override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                     override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                     override fun afterTextChanged(s: android.text.Editable?) {
-                        val txt = s?.toString()?.trim()?.uppercase().orEmpty()
+                        val txt = OverlayFormat.normalizeCode(s?.toString().orEmpty())
                         if (txt.isNotEmpty() && txt != s?.toString()) {
                             setText(txt)
                             setSelection(txt.length)
@@ -1016,7 +1094,7 @@ class OverlayService : Service() {
     private fun onCodeChanged() {
         val code = currentCode()
         hideJoinError()
-        if (code.length < 6) {
+        if (code.length < OverlayFormat.ROOM_CODE_LEN) {
             joinPreview?.visibility = View.GONE
             return
         }
@@ -1027,8 +1105,7 @@ class OverlayService : Service() {
             }
             val name = data.optString("name", "")
             val hasPw = data.optBoolean("hasPassword", false)
-            joinPreviewName?.text = (if (name.isEmpty()) code else name) +
-                if (hasPw) " · 需要密码" else ""
+            joinPreviewName?.text = OverlayFormat.joinPreview(code, name, hasPw)
             joinPreview?.visibility = View.VISIBLE
             joinPwHost?.visibility = if (hasPw) View.VISIBLE else View.GONE
             clampPanelIntoScreen()
@@ -1037,13 +1114,13 @@ class OverlayService : Service() {
 
     private fun currentCode(): String {
         val sb = StringBuilder()
-        codeDigits.forEach { sb.append(it.text.toString().trim().uppercase()) }
+        codeDigits.forEach { sb.append(OverlayFormat.normalizeCode(it.text.toString())) }
         return sb.toString()
     }
 
     private fun doJoin() {
         val code = currentCode()
-        if (code.length < 6) {
+        if (code.length < OverlayFormat.ROOM_CODE_LEN) {
             showJoinError("房号不足 6 位")
             return
         }
@@ -1062,10 +1139,21 @@ class OverlayService : Service() {
                 return@post
             }
             Toast.makeText(this, "已加入 $code", Toast.LENGTH_SHORT).show()
-            inRoom = true
-            refresh()
+            setLocalSession(localJoinedSession(result, code))
+            refresh(force = true)
             switchTab(TAB_ROOM)
         }
+    }
+
+    private fun localJoinedSession(result: JSONObject, fallbackCode: String): OverlaySession {
+        val room = OverlayApi.obj(result, "room")
+        val joinedCode = OverlayApi.str(room, "code").ifEmpty { fallbackCode }
+        return OverlaySession(
+            state = "in_room",
+            code = joinedCode,
+            name = OverlayApi.str(room, "name"),
+            visible = room?.optBoolean("visible", true) ?: true
+        )
     }
 
     private fun showJoinError(msg: String) {
@@ -1081,16 +1169,7 @@ class OverlayService : Service() {
     /* ==================== 大厅页 ==================== */
 
     private fun buildLobbyPage(): ScrollView {
-        val scroll = newScroll()
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            // 页面内容统一内边距，内部元素不再各自加左右 margin。
-            // 这样 MATCH_PARENT 的子项永远落在面板内，不会出现按钮被右边缘裁掉。
-            setPadding(theme.dp(PAGE_PAD), 0, theme.dp(PAGE_PAD), theme.dp(PAGE_PAD))
-        }
-        scroll.addView(col, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ))
+        val (scroll, col) = newPageScroll()
 
         // 搜索行
         val searchRow = theme.row().apply {
@@ -1224,7 +1303,7 @@ class OverlayService : Service() {
         val row = theme.row().apply {
             setPadding(0, theme.dp(8), 0, theme.dp(8))
         }
-        val totalPages = ((lobbyTotal + lobbyPageSize - 1) / lobbyPageSize).coerceAtLeast(1)
+        val totalPages = OverlayFormat.pageCount(lobbyTotal, lobbyPageSize)
         val prev = theme.ghostButton("上一页", 34, 12f).apply {
             layoutParams = LinearLayout.LayoutParams(0, theme.dp(34), 1f)
             isEnabled = lobbyPage > 1
@@ -1280,7 +1359,7 @@ class OverlayService : Service() {
 
         val top = theme.row()
         val title = TextView(this).apply {
-            text = if (name.isEmpty()) code else name
+            text = OverlayFormat.roomTitle(code, name)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(theme.ink)
             typeface = Typeface.DEFAULT_BOLD
@@ -1310,14 +1389,8 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, theme.dp(5), 0, 0)
         }
-        val bits = buildList {
-            add(code)
-            add("$cur/$max 人")
-            if (loader.isNotEmpty() && loader != "unknown") add(loader)
-            if (version.isNotEmpty() && version != "unknown") add(version)
-        }
         val metaText = TextView(this).apply {
-            text = bits.joinToString(" · ")
+            text = OverlayFormat.roomMeta(code, cur, max, loader, version)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(theme.inkMuted)
             isSingleLine = true
@@ -1330,8 +1403,8 @@ class OverlayService : Service() {
     }
 
     private fun fillCode(code: String) {
-        val clean = code.trim().uppercase()
-        for (i in 0 until 6) {
+        val clean = OverlayFormat.normalizeCode(code)
+        for (i in 0 until OverlayFormat.ROOM_CODE_LEN) {
             codeDigits.getOrNull(i)?.setText(clean.getOrNull(i)?.toString().orEmpty())
         }
         onCodeChanged()
@@ -1341,8 +1414,8 @@ class OverlayService : Service() {
         OverlayApi.post(this, "JoinRoom", JSONObject().put("code", code).toString(), notifyError = true) { data ->
             if (data != null) {
                 Toast.makeText(this, "已加入 $code", Toast.LENGTH_SHORT).show()
-                inRoom = true
-                refresh()
+                setLocalSession(localJoinedSession(data, code))
+                refresh(force = true)
                 switchTab(TAB_ROOM)
             } else {
                 Toast.makeText(
@@ -1357,16 +1430,7 @@ class OverlayService : Service() {
     /* ==================== 房内页 ==================== */
 
     private fun buildRoomPage(): ScrollView {
-        val scroll = newScroll()
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            // 页面内容统一内边距，内部元素不再各自加左右 margin。
-            // 这样 MATCH_PARENT 的子项永远落在面板内，不会出现按钮被右边缘裁掉。
-            setPadding(theme.dp(PAGE_PAD), 0, theme.dp(PAGE_PAD), theme.dp(PAGE_PAD))
-        }
-        scroll.addView(col, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ))
+        val (scroll, col) = newPageScroll()
 
         // ---- 房间卡 ----
         val head = theme.card()
@@ -1401,7 +1465,7 @@ class OverlayService : Service() {
             setPadding(0, theme.dp(10), 0, theme.dp(10))
             isClickable = true
             setOnClickListener {
-                if (roomCode.isNotEmpty()) copy(roomCode)
+                if (session.inRoom && session.code.isNotEmpty()) copy(session.code)
             }
         }
         head.addView(roomCodeView)
@@ -1415,6 +1479,9 @@ class OverlayService : Service() {
             setPadding(theme.dp(10), theme.dp(10), theme.dp(10), theme.dp(10))
             visibility = View.GONE
             isClickable = true
+            setOnClickListener {
+                if (session.inRoom && conn.address.isNotEmpty()) copy(conn.address)
+            }
         }
         head.addView(addrView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1446,7 +1513,7 @@ class OverlayService : Service() {
     }
 
     private fun refreshRoomPage() {
-        if (!inRoom) {
+        if (!session.inRoom) {
             roomNameView?.text = "未在房间"
             roomPill?.text = "空闲"
             roomPill?.setTextColor(theme.inkMuted)
@@ -1457,22 +1524,55 @@ class OverlayService : Service() {
             phaseView?.setTextColor(theme.inkMuted)
             connDetail?.text = ""
             roomSettingsHost?.visibility = View.GONE
+            updateDot()
             return
         }
-        val isHost = sessionState == "hosting"
-        roomPill?.text = if (isHost) "房主" else "房客"
+        // 房名/房号/身份全部来自同一份 session 快照，
+        // 在完整 GUI 里建房/加房后，这里轮询到的也是同一间房。
+        roomNameView?.text = session.title()
+        val isHost = session.isHost
+        roomPill?.text = session.roleLabel()
         roomPill?.setTextColor(if (isHost) theme.ok else theme.accent)
         roomPill?.background = theme.roundRect(
             if (isHost) 0xFFE8F7EE.toInt() else theme.accentWeak, 8
         )
-        roomCodeView?.text = if (roomCode.isEmpty()) "------" else roomCode
+        roomCodeView?.text = if (session.code.isEmpty()) "------" else session.code
 
-        // 房主设置区：懒构建一次，之后只更新可见性
         if (isHost) {
-            if (roomSettingsHost!!.childCount == 0) buildRoomSettings()
-            roomSettingsHost!!.visibility = View.VISIBLE
+            val host = roomSettingsHost
+            if (host != null) {
+                if (host.childCount == 0) buildRoomSettings()
+                host.visibility = View.VISIBLE
+                syncHostSettings()
+            }
         } else {
-            roomSettingsHost!!.visibility = View.GONE
+            roomSettingsHost?.visibility = View.GONE
+        }
+        renderConnection()
+    }
+
+    /** 仅按当前快照刷新房主设置；正在编辑的字段不硬覆盖，等保存后再对齐。 */
+    private fun syncHostSettings(force: Boolean = false) {
+        val nameInput = settingsNameInput ?: return
+        if (force) {
+            settingsNameDirty = false
+            settingsVisDirty = false
+        }
+        if (!settingsNameDirty) {
+            val desired = session.settingsName()
+            if (nameInput.text.toString() != desired) {
+                settingsSyncing = true
+                nameInput.setText(desired)
+                nameInput.setSelection(desired.length)
+                settingsSyncing = false
+            }
+        }
+        val sw = settingsVisSwitch
+        if (sw != null && !settingsVisDirty) {
+            if ((sw.tag as? Boolean) != session.visible) {
+                sw.tag = session.visible
+                renderSwitch(sw)
+            }
         }
     }
 
@@ -1483,14 +1583,29 @@ class OverlayService : Service() {
 
         card.addView(theme.fieldLabel("房间名"))
         val nameInput = theme.input("房间名").apply {
-            setText(roomNameView?.text?.toString().orEmpty())
+            setText(session.settingsName())
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (!settingsSyncing) settingsNameDirty = true
+                }
+            })
         }
+        settingsNameInput = nameInput
         card.addView(nameInput)
 
         val visRow = theme.row().apply { setPadding(0, theme.dp(8), 0, 0) }
         val visLabel = theme.fieldLabel("在大厅显示").apply { setPadding(0, 0, 0, 0) }
         visRow.addView(visLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val visSwitch = makeSwitch(true)
+        val visSwitch = makeSwitch(session.visible).apply {
+            setOnClickListener {
+                tag = !(tag as? Boolean ?: false)
+                settingsVisDirty = true
+                renderSwitch(this)
+            }
+        }
+        settingsVisSwitch = visSwitch
         visRow.addView(visSwitch)
         card.addView(visRow)
 
@@ -1504,9 +1619,19 @@ class OverlayService : Service() {
                     if (n.isNotEmpty()) put("name", n)
                     put("visible", visSwitch.tag as? Boolean ?: true)
                 }
-                OverlayApi.post(this@OverlayService, "SendRoomUpdate", body.toString(), notifyError = true) {
+                OverlayApi.post(this@OverlayService, "SendRoomUpdate", body.toString(), notifyError = true) { result ->
+                    if (result == null) {
+                        Toast.makeText(
+                            this@OverlayService,
+                            lastApiError ?: "保存失败",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@post
+                    }
+                    settingsNameDirty = false
+                    settingsVisDirty = false
                     Toast.makeText(this@OverlayService, "已保存", Toast.LENGTH_SHORT).show()
-                    refresh()
+                    refresh(force = true)
                 }
             }
         }
@@ -1515,11 +1640,15 @@ class OverlayService : Service() {
     }
 
     private fun leaveRoom() {
-        OverlayApi.post(this, "LeaveRoom", "{}") {
+        OverlayApi.post(this, "LeaveRoom", "{}", notifyError = true) { result ->
+            if (result == null) {
+                Toast.makeText(this, lastApiError ?: "离开失败，请稍后再试", Toast.LENGTH_SHORT).show()
+                refresh(force = true)
+                return@post
+            }
             Toast.makeText(this, "已离开房间", Toast.LENGTH_SHORT).show()
-            inRoom = false
-            roomCode = ""
-            refresh()
+            setLocalSession(OverlaySession())
+            refresh(force = true)
             switchTab(TAB_CREATE)
         }
     }
@@ -1530,6 +1659,18 @@ class OverlayService : Service() {
      * Tab 页的滚动容器：内容少 → 高度跟随内容；内容多 → 封顶并滚动。
      * ScrollView 原生没有 maxHeight，所以这里用子类量完后夹一次高度。
      */
+    private fun newPageScroll(): Pair<ScrollView, LinearLayout> {
+        val scroll = newScroll()
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(theme.dp(PAGE_PAD), 0, theme.dp(PAGE_PAD), theme.dp(PAGE_PAD))
+        }
+        scroll.addView(col, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
+        ))
+        return scroll to col
+    }
+
     private fun newScroll(): ScrollView {
         // 内容上限 = min(配置上限, 屏幕能给面板的空间)
         //
@@ -1573,6 +1714,13 @@ class OverlayService : Service() {
             render()
         }
         layoutParams = LinearLayout.LayoutParams(theme.dp(84), theme.dp(36))
+    }
+
+    private fun renderSwitch(sw: TextView) {
+        val on = sw.tag as? Boolean ?: false
+        sw.text = if (on) "已开启" else "已关闭"
+        sw.setTextColor(if (on) Color.WHITE else theme.inkMuted)
+        sw.background = theme.roundRect(if (on) theme.accent else theme.field, 20, 1, theme.border)
     }
 
     /**
@@ -1730,24 +1878,16 @@ class OverlayService : Service() {
         ui.post(step)
     }
 
-    /** 松手吸附到最近的左右边缘。收起态保持完整可见，不再藏进屏幕。 */
+    /** 松手吸附到最近的左右边缘；BAR/ICON 都不许被甩出屏幕。 */
     private fun snapToEdge() {
-        val w = theme.dp(BAR_W_DP)
-        val margin = theme.dp(4)
-        val toLeft = bubbleX + w / 2 < screenW / 2
-        bubbleX = if (toLeft) margin else screenW - w - margin
+        refreshScreenSize()
+        val margin = theme.dp(OverlayFormat.EDGE_MARGIN_DP)
+        if (bubbleWidthPx <= 0) applyBubbleModeVisual()
+        bubbleX = OverlayFormat.snapX(bubbleX, bubbleWidthPx, screenW, margin)
+        bubbleY = OverlayFormat.clampY(bubbleY, bubbleHeightPx, screenH, margin)
         applyBubblePos(true)
+        if (bubbleMode == BubbleMode.ICON) armAutoRetract() else cancelAutoRetract()
         if (expanded) clampPanelIntoScreen()
-    }
-
-    private fun bounce() {
-        val win = bubbleWin ?: return
-        win.scaleX = 1.1f
-        win.scaleY = 1.1f
-        win.animate().scaleX(1f).scaleY(1f)
-            .setDuration(200)
-            .setInterpolator(OvershootInterpolator(1.5f))
-            .start()
     }
 
     /**
@@ -1765,8 +1905,8 @@ class OverlayService : Service() {
         val panelW = panelWidthPx(margin)
 
         // 横向：贴长条哪一侧就对齐哪一侧，并留边距
-        val barCx = bubbleX + theme.dp(BAR_W_DP) / 2
-        var x = if (barCx < screenW / 2) bubbleX else bubbleX + theme.dp(BAR_W_DP) - panelW
+        val barCx = bubbleX + bubbleWidthPx / 2
+        var x = if (barCx < screenW / 2) bubbleX else bubbleX + bubbleWidthPx - panelW
         x = clamp(x, margin, maxOf(margin, screenW - margin - panelW))
 
         // 纵向：先按可用高度给面板"封顶"，再决定往下展开还是上翻。
@@ -1783,7 +1923,7 @@ class OverlayService : Service() {
         val measured = if (p.measuredHeight > 0) p.measuredHeight else wantsH
         val panelH = minOf(measured, wantsH, availH)
         var y = bubbleY
-        if (y + panelH > screenH - margin) y = bubbleY + theme.dp(BAR_H_DP) - panelH
+        if (y + panelH > screenH - margin) y = bubbleY + bubbleHeightPx - panelH
         y = clamp(y, margin, maxOf(margin, screenH - margin - panelH))
 
         params.width = panelW
@@ -1803,7 +1943,6 @@ class OverlayService : Service() {
     private fun clampPanelIntoScreen() {
         val params = panelParams ?: return
         val p = panel ?: return
-        val margin = theme.dp(4)
         val maxX = maxOf(0, screenW - p.width)
         val maxY = maxOf(0, screenH - p.height)
         val nx = clamp(params.x, 0, maxX)
@@ -1827,6 +1966,7 @@ class OverlayService : Service() {
 
     private fun expand() {
         if (expanded) return
+        cancelAutoRetract()
         // 展开前校准一次屏幕尺寸：从竖屏游戏切到横屏全屏，尺寸可能刚变过
         refreshScreenSize()
         expanded = true
@@ -1868,7 +2008,18 @@ class OverlayService : Service() {
         } catch (e: Throwable) {
             Log.e(TAG, "panel addView failed: $e", e)
         }
-        refresh()
+        // 收着时后台在 GUI 进了房：展开直接落到房内页；停在房内页则按最新快照重画一次
+        if (autoRoomOnExpand) {
+            autoRoomOnExpand = false
+            if (session.inRoom) {
+                if (activeTab != TAB_ROOM) switchTab(TAB_ROOM) else refreshRoomPage()
+            }
+        } else if (activeTab == TAB_ROOM) {
+            refreshRoomPage()
+        }
+        ui.removeCallbacks(refreshTask)
+        refresh(force = true)
+        ui.postDelayed(refreshTask, if (expanded) 1500 else 3000)
     }
 
     private fun collapse(animate: Boolean = true) {
@@ -1886,6 +2037,9 @@ class OverlayService : Service() {
                 }
                 try {
                     if (bubbleWin!!.parent == null) {
+                        setBubbleMode(BubbleMode.BAR)
+                        bubbleParams!!.x = bubbleX
+                        bubbleParams!!.y = bubbleY
                         wm.addView(bubbleWin, bubbleParams)
                         applyBubblePos(false)
                         bubbleWin!!.alpha = 0f
@@ -1925,11 +2079,17 @@ class OverlayService : Service() {
     private fun attach() {
         if (attached) return
         try {
+            if (bubbleWidthPx <= 0) applyBubbleModeVisual()
+            val margin = theme.dp(OverlayFormat.EDGE_MARGIN_DP)
+            bubbleX = OverlayFormat.clampX(bubbleX, bubbleWidthPx, screenW, margin)
+            bubbleY = OverlayFormat.clampY(bubbleY, bubbleHeightPx, screenH, margin)
+            bubbleParams!!.width = bubbleWidthPx
+            bubbleParams!!.height = bubbleHeightPx
             bubbleParams!!.x = bubbleX
             bubbleParams!!.y = bubbleY
             wm.addView(bubbleWin, bubbleParams)
             attached = true
-            // 收起态保持完整可见：32×72 本身已经很小，不遮挡游戏画面
+            if (bubbleMode == BubbleMode.ICON) armAutoRetract()
             if (expanded) wm.addView(panelWin, panelParams)
         } catch (e: Throwable) {
             Log.e(TAG, "addView failed: $e", e)
@@ -1939,6 +2099,7 @@ class OverlayService : Service() {
 
     private fun detach() {
         if (!attached) return
+        cancelAutoRetract()
         closePicker()
         try {
             wm.removeView(panelWin)
@@ -1954,9 +2115,11 @@ class OverlayService : Service() {
     /* ==================== 状态轮询 ==================== */
 
     private fun startPolling() {
-        if (polling) return
         polling = true
-        ui.post(refreshTask)
+        // 每次浮出（从应用切回游戏）立即拉一次，不受旧轮询排期影响。
+        ui.removeCallbacks(refreshTask)
+        refresh(force = true)
+        ui.postDelayed(refreshTask, if (expanded) 1500 else 3000)
     }
 
     private val refreshTask = object : Runnable {
@@ -1970,83 +2133,180 @@ class OverlayService : Service() {
         }
     }
 
-    private fun refresh() {
-        OverlayApi.post(this, "GetSessionState", "{}") { sess ->
-            val state = OverlayApi.str(sess, "state")
-            val code = OverlayApi.str(OverlayApi.obj(sess, "room"), "code")
-            val wasInRoom = inRoom
-            sessionState = state
-            inRoom = !(state == "idle" || state.isEmpty())
-            roomCode = code
-
-            if (!inRoom) {
-                setDot(theme.inkMuted)
-                if (expanded && activeTab == TAB_ROOM) refreshRoomPage()
-                if (wasInRoom) refreshTabStyles()
-                return@post
+    /**
+     * 拉一次会话 + 连接快照。
+     * 同一时间只允许一批请求在飞：慢网络下不会堆叠；force=true 时作废在飞结果并补拉最新
+     * （本地建房/加房/离房/保存后必须用，避免旧响应把界面盖回旧状态）。
+     */
+    private fun refresh(force: Boolean = false) {
+        if (refreshInFlight) {
+            if (force) {
+                refreshEpoch++
+                refreshQueued = true
             }
-
-            setDot(if (sessionState == "hosting") theme.ok else theme.accent)
-            if (expanded) {
-                refreshTabStyles()
-                if (activeTab == TAB_ROOM) refreshRoomPage()
-            }
-            if (!actionsBuilt || wasInRoom != inRoom) {
-                actionsBuilt = true
+            return
+        }
+        refreshInFlight = true
+        val epoch = ++refreshEpoch
+        var remaining = 2
+        val finish: () -> Unit = {
+            remaining--
+            if (remaining == 0) {
+                refreshInFlight = false
+                if (refreshQueued) {
+                    refreshQueued = false
+                    refresh(force = true)
+                }
             }
         }
-
+        OverlayApi.post(this, "GetSessionState", "{}") { sess ->
+            try {
+                // 迟到的旧轮询结果直接丢弃，避免网络抖动把新状态盖回旧状态。
+                if (epoch == refreshEpoch && sess != null) {
+                    val room = OverlayApi.obj(sess, "room")
+                    val next = OverlaySession.fromSnapshot(
+                        state = OverlayApi.str(sess, "state"),
+                        code = OverlayApi.str(room, "code"),
+                        name = OverlayApi.str(room, "name"),
+                        visible = room?.optBoolean("visible", true) ?: true
+                    )
+                    applySessionSnapshot(next, epoch)
+                }
+            } finally {
+                finish()
+            }
+        }
         // 连接状态：地址在连通后才有，阶段在连接中显示
-        OverlayApi.post(this, "GetConnState", "{}") { conn ->
-            val addr = OverlayApi.str(conn, "address")
-            val status = OverlayApi.str(conn, "status")
-            val phase = OverlayApi.str(conn, "phase")
-            val detail = OverlayApi.str(conn, "detail")
-
-            when (status) {
-                "success" -> {
-                    setDot(theme.ok)
-                    addrView?.text = "$addr  点按复制"
-                    addrView?.visibility = View.VISIBLE
-                    addrView?.setOnClickListener { copy(addr) }
-                    phaseView?.text = "已连通 · ${phaseLabel(phase)}"
-                    phaseView?.setTextColor(theme.ok)
-                    connDetail?.text = ""
-                }
-                "trying" -> {
-                    setDot(theme.warn)
-                    addrView?.visibility = View.GONE
-                    phaseView?.text = "正在连接 · ${phaseLabel(phase)}"
-                    phaseView?.setTextColor(theme.warn)
-                    connDetail?.text = detail
-                }
-                "failed" -> {
-                    setDot(theme.danger)
-                    addrView?.visibility = View.GONE
-                    phaseView?.text = "连接失败"
-                    phaseView?.setTextColor(theme.danger)
-                    connDetail?.text = if (detail.isEmpty()) "打开应用看详细原因" else detail
-                }
-                else -> {
-                    if (inRoom) {
-                        addrView?.visibility = View.GONE
-                        phaseView?.text = "等待连接…"
-                        phaseView?.setTextColor(theme.inkMuted)
-                        connDetail?.text = ""
+        OverlayApi.post(this, "GetConnState", "{}") { data ->
+            try {
+                if (epoch == refreshEpoch && data != null) {
+                    conn = OverlayConn(
+                        status = OverlayApi.str(data, "status"),
+                        phase = OverlayApi.str(data, "phase"),
+                        address = OverlayApi.str(data, "address"),
+                        detail = OverlayApi.str(data, "detail")
+                    )
+                    latestConnEpoch = epoch
+                    if (expanded && activeTab == TAB_ROOM) {
+                        renderConnection()
+                        clampPanelIntoScreen()
+                    } else {
+                        updateDot()
                     }
                 }
+            } finally {
+                finish()
             }
-            if (expanded && activeTab == TAB_ROOM) clampPanelIntoScreen()
         }
     }
 
-    private fun phaseLabel(phase: String): String = when (phase) {
-        "p2p" -> "P2P 直连"
-        "direct" -> "直连"
-        "prelay" -> "玩家中继"
-        "turn" -> "TURN 中继"
-        "fed" -> "Happy Link 互通"
-        else -> if (phase.isEmpty()) "准备中" else phase
+    /** 本地刚完成建房/加房/离房时先落到同一份 session，页面立刻有正确数据，随后再拉服务端快照。 */
+    private fun setLocalSession(next: OverlaySession) {
+        val prev = session
+        val transition = overlayTransition(prev, next)
+        session = next
+        if (transition.enteredRoom || transition.leftRoom || transition.roomChanged || transition.roleChanged) {
+            conn = OverlayConn()
+            latestConnEpoch = 0
+            settingsNameDirty = false
+            settingsVisDirty = false
+        }
+        if (transition.leftRoom) autoRoomOnExpand = false
+        updateDot()
+    }
+
+    private fun applySessionSnapshot(next: OverlaySession, epoch: Long) {
+        val prev = session
+        val transition = overlayTransition(prev, next)
+        session = next
+        if (transition.leftRoom) {
+            conn = OverlayConn()
+            latestConnEpoch = 0
+            autoRoomOnExpand = false
+            settingsNameDirty = false
+            settingsVisDirty = false
+        }
+        if (transition.enteredRoom || transition.roomChanged || transition.roleChanged) {
+            // 同批 GetConnState 已回来就复用；否则先清掉上一局的残留连接信息。
+            if (latestConnEpoch != epoch) conn = OverlayConn()
+            settingsNameDirty = false
+            settingsVisDirty = false
+        }
+        refreshTabStyles()
+        if (!next.inRoom) {
+            if (expanded && activeTab == TAB_ROOM) refreshRoomPage() else updateDot()
+            return
+        }
+        if (transition.enteredRoom) {
+            // 在完整 GUI 里进了房：浮窗展开着就直接切到房内页；收起着就等展开时切。
+            if (expanded) {
+                if (activeTab != TAB_ROOM) switchTab(TAB_ROOM) else refreshRoomPage()
+            } else {
+                autoRoomOnExpand = true
+            }
+        } else if (expanded && activeTab == TAB_ROOM) {
+            refreshRoomPage()
+        }
+        updateDot()
+    }
+
+    /** 连接卡完全由 session + conn 两份快照派生，不再各自直接改控件。 */
+    private fun renderConnection() {
+        if (!session.inRoom) {
+            addrView?.visibility = View.GONE
+            phaseView?.text = "去「建房」或「加房」开一局吧"
+            phaseView?.setTextColor(theme.inkMuted)
+            connDetail?.text = ""
+            updateDot()
+            return
+        }
+        when (conn.status) {
+            "success" -> {
+                if (conn.address.isNotEmpty()) {
+                    addrView?.text = "${conn.address}  点按复制"
+                    addrView?.visibility = View.VISIBLE
+                } else {
+                    addrView?.visibility = View.GONE
+                }
+                phaseView?.text = "已连通 · ${OverlayFormat.phaseLabel(conn.phase)}"
+                phaseView?.setTextColor(theme.ok)
+                connDetail?.text = ""
+            }
+            "trying" -> {
+                addrView?.visibility = View.GONE
+                phaseView?.text = "正在连接 · ${OverlayFormat.phaseLabel(conn.phase)}"
+                phaseView?.setTextColor(theme.warn)
+                connDetail?.text = conn.detail
+            }
+            "failed" -> {
+                addrView?.visibility = View.GONE
+                phaseView?.text = "连接失败"
+                phaseView?.setTextColor(theme.danger)
+                connDetail?.text = if (conn.detail.isEmpty()) "打开应用看详细原因" else conn.detail
+            }
+            else -> {
+                addrView?.visibility = View.GONE
+                phaseView?.text = "等待连接…"
+                phaseView?.setTextColor(theme.inkMuted)
+                connDetail?.text = ""
+            }
+        }
+        updateDot()
+    }
+
+    /** 气泡/竖条颜色唯一出口：无房恒灰；有房才看连接态。 */
+    private fun updateDot() {
+        if (!session.inRoom) {
+            setDot(theme.inkMuted)
+            return
+        }
+        val color = when (conn.status) {
+            "success" -> theme.ok
+            "trying" -> theme.warn
+            "failed" -> theme.danger
+            else -> if (session.isHost) theme.ok else theme.accent
+        }
+        setDot(color)
     }
 
     /**
@@ -2068,6 +2328,7 @@ class OverlayService : Service() {
 
     private fun setDot(color: Int) {
         dot?.background = theme.oval(color)
+        barGrip?.background = theme.roundRect(color, 2)
     }
 
     private fun clamp(v: Int, lo: Int, hi: Int): Int = if (v < lo) lo else minOf(v, hi)
@@ -2106,43 +2367,47 @@ class OverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         val oldW = screenW
         val oldH = screenH
+        val oldBubbleW = if (bubbleWidthPx > 0) bubbleWidthPx else theme.dp(OverlayFormat.BAR_W_DP)
+        val wasLeft = bubbleX + oldBubbleW / 2 < oldW / 2
         refreshScreenSize()
         if (screenW == oldW && screenH == oldH) return
-        val w = screenW
-        val h = screenH
-        Log.i(TAG, "config changed: ${w}x$h landscape=${isLandscape()} cap=${contentCapPx()}")
+        if (bubbleWidthPx <= 0) applyBubbleModeVisual()
+        val margin = theme.dp(OverlayFormat.EDGE_MARGIN_DP)
+        Log.i(TAG, "config changed: ${screenW}x${screenH} landscape=${isLandscape()} cap=${contentCapPx()}")
 
-        // 长条：宽度不变（32dp），但要重新夹进新的屏幕范围
+        // 转屏后始终保持原来的左右贴边侧与相对高度，绝不把气泡留在新屏幕正中间
+        bubbleX = if (wasLeft) margin else maxOf(margin, screenW - bubbleWidthPx - margin)
+        bubbleY = OverlayFormat.scaledY(bubbleY, oldH, screenH, bubbleHeightPx, margin)
         bubbleParams?.let { params ->
-            bubbleX = clamp(bubbleX, 0, maxOf(0, screenW - theme.dp(BAR_W_DP)))
-            bubbleY = clamp(bubbleY, 0, maxOf(0, screenH - theme.dp(BAR_H_DP)))
+            params.width = bubbleWidthPx
+            params.height = bubbleHeightPx
             params.x = bubbleX
             params.y = bubbleY
             if (bubbleWin?.parent != null) safeUpdate(bubbleWin, params)
         }
 
-        // 面板：宽度与内容上限都随方向变，重建所有页面后重新落位
         if (expanded) {
-            rebuildPages()
+            refreshScrollCaps()
             positionPanel()
+            panel?.post { if (expanded) positionPanel() }
         }
     }
 
-    /** 尺寸变化后页面需要按新宽度重新构建（内部大量写死的 dp 与权重）。 */
-    private fun rebuildPages() {
-        pageCreate = null
-        pageJoin = null
-        pageLobby = null
-        pageRoom = null
-        selectedLoader = ""
-        selectedCategory = ""
-        inRoom = inRoom // 保留会话判定
-        actionsBuilt = false
-        showPage(activeTab)
-        refreshTabStyles()
+    /** 转屏只更新滚动区高度上限，保留各页已输入内容与已选状态。 */
+    private fun refreshScrollCaps() {
+        val cap = contentCapPx()
+        (pageCreate as? CappedScrollView)?.updateMaxHeight(cap)
+        (pageJoin as? CappedScrollView)?.updateMaxHeight(cap)
+        (pageLobby as? CappedScrollView)?.updateMaxHeight(cap)
+        (pageRoom as? CappedScrollView)?.updateMaxHeight(cap)
+        pageCreate?.requestLayout()
+        pageJoin?.requestLayout()
+        pageLobby?.requestLayout()
+        pageRoom?.requestLayout()
     }
 
     override fun onDestroy() {
+        cancelAutoRetract()
         ui.removeCallbacks(refreshTask)
         detach()
         super.onDestroy()
@@ -2160,9 +2425,7 @@ class OverlayService : Service() {
         const val ACTION_HIDE = "top.voxdev.voxlinkapp.OVERLAY_HIDE"
         const val ACTION_SET_FOREGROUND = "top.voxdev.voxlinkapp.OVERLAY_FG"
 
-        /** 收起态竖长条：32×72dp（方块观感，与方形 logo 一致） */
-        private const val BAR_W_DP = 32
-        private const val BAR_H_DP = 72
+        // 收起态细条 10×44dp / 图标 48×48dp，常量统一放 OverlayFormat 便于单测
 
         private const val PANEL_W_DP = 330
 
@@ -2177,7 +2440,6 @@ class OverlayService : Service() {
 
         /** 页面左右内边距：所有内容离面板边缘的统一留白（14dp，别让按钮啃边） */
         private const val PAGE_PAD = 16
-        private const val PANEL_MAX_H_DP = 520
         private const val PANEL_CONTENT_MAX_DP = 560
 
         /** 面板固定开销：标题栏 + Tab 条 + 上下留白（不含内容区） */
@@ -2244,13 +2506,19 @@ private fun ScrollView.hideScrollbar() {
 }
 
 /** 带高度上限的 ScrollView：内容不足上限时按内容高度，超出则封顶可滚。 */
-private class CappedScrollView(context: android.content.Context, private val maxHeightPx: Int) :
+private class CappedScrollView(context: android.content.Context, private var maxHeightPx: Int) :
     ScrollView(context) {
 
     init {
         // 悬浮窗里不需要滚动条：窄面板上那根竖条又细又扎眼，
         // 而且安卓的滚动条会淡入淡出、在游戏画面上闪。内容能滚就够了。
         hideScrollbar()
+    }
+
+    fun updateMaxHeight(px: Int) {
+        if (px == maxHeightPx) return
+        maxHeightPx = px
+        requestLayout()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

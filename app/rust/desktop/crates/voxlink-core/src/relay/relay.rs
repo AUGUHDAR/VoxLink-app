@@ -8,18 +8,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
 
 use crate::api::APIError;
 use crate::punch::NatClass;
 
-pub const RELAY_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// 玩家中继单轮打洞时长（对齐 Java PLAYER_RELAY_ROUND_MS = 8000ms）。
 pub const RELAY_PUNCH_TIMEOUT: Duration = Duration::from_secs(8);
 /// 玩家中继端口预测范围（对齐 Java joinerMultiPortRange）。
 pub const RELAY_PORT_PREDICTION_RANGE: i32 = 32;
-pub const RELAY_SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const RELAY_MUX_CAPABILITY: &str = "relayMuxV1";
 pub const RELAY_MUX_CHANNELS: usize = 7;
 
@@ -80,27 +78,11 @@ impl PunchedTransport {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Carrier {
-    Turn,
-    Player,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PathKind {
-    Punch,
-    Turn,
-    Player,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TransportKey(pub String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Epoch(pub u64);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Attempt(pub u64);
 
 #[async_trait]
 pub trait Transport: Send + Sync {
@@ -214,12 +196,6 @@ impl AsyncWrite for SharedStream {
             None => std::task::Poll::Ready(Err(std::io::Error::other("整流被共享引用占用"))),
         }
     }
-}
-
-#[async_trait]
-pub trait MuxTransport: Transport {
-    fn stream(&self, channel: u8) -> Option<Arc<AsyncReadWrite>>;
-    fn close_stream(&self, channel: u8);
 }
 
 #[async_trait]
@@ -435,10 +411,6 @@ pub fn int_field(data: &Value, name: &str) -> i32 {
     data.get(name).and_then(Value::as_i64).unwrap_or_default() as i32
 }
 
-pub fn bool_field(data: &Value, name: &str) -> bool {
-    data.get(name).and_then(Value::as_bool).unwrap_or(false)
-}
-
 pub fn has_capability(caps: &[String], capability: &str) -> bool {
     caps.iter().any(|value| value == capability)
 }
@@ -474,226 +446,7 @@ impl Default for SessionState {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct GuestRelayState {
-    pub attempt: Attempt,
-    pub epoch: Epoch,
-    pub in_flight: bool,
-    pub done: bool,
-    pub connected_hint: bool,
-    pub punch_live_attempt: Option<Attempt>,
-}
-
-pub struct GuestRelay {
-    pub state: Mutex<GuestRelayState>,
-    signaling: Arc<dyn Signaling>,
-    puncher: Arc<dyn Puncher>,
-    factory: Arc<dyn StreamFactory>,
-    transports: Mutex<HashMap<TransportKey, Arc<dyn Transport>>>,
-    client_id: Mutex<String>,
-}
-
-impl GuestRelay {
-    pub fn new(
-        signaling: Arc<dyn Signaling>,
-        puncher: Arc<dyn Puncher>,
-        factory: Arc<dyn StreamFactory>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(GuestRelayState::default()),
-            signaling,
-            puncher,
-            factory,
-            transports: Mutex::new(HashMap::new()),
-            client_id: Mutex::new(String::new()),
-        })
-    }
-
-    // 守卫在 await 前已 drop，clippy 跟踪不到早退路径
-    #[allow(clippy::await_holding_lock)]
-    pub async fn begin(&self, client_id: &str) -> RelayResult<Attempt> {
-        let mut state = self.state.lock().unwrap();
-        if state.in_flight || state.done {
-            return Err(RelayError::Invalid("玩家中继已在进行中".into()));
-        }
-        state.attempt = Attempt(state.attempt.0 + 1);
-        state.in_flight = true;
-        state.done = false;
-        state.connected_hint = false;
-        let attempt = state.attempt;
-        drop(state);
-        self.signaling
-            .send(
-                "relay_request",
-                "host",
-                serde_json::json!({"clientId": client_id}),
-            )
-            .await?;
-        Ok(attempt)
-    }
-
-    pub async fn on_notify(
-        self: &Arc<Self>,
-        from: &str,
-        data: &Value,
-    ) -> RelayResult<Option<SocketAddr>> {
-        if from != "host" && !from.is_empty() {
-            return Ok(None);
-        }
-        let ip = str_field(data, "relayIp");
-        let port = int_field(data, "relayPort");
-        if ip.is_empty() || port <= 0 {
-            return Ok(None);
-        }
-        let target = parse_socket(&ip, port)
-            .ok_or_else(|| RelayError::Invalid("中继地址无法解析".into()))?;
-        let attempt = {
-            let mut state = self.state.lock().unwrap();
-            if !state.in_flight || state.punch_live_attempt.is_some() {
-                return Ok(None);
-            }
-            state.punch_live_attempt = Some(state.attempt);
-            state.attempt
-        };
-        let owner = Arc::clone(self);
-        tokio::spawn(async move {
-            if let Err(error) = owner.punch_flow(attempt, target).await {
-                owner.fail(attempt, error.to_string()).await;
-            }
-        });
-        Ok(Some(target))
-    }
-
-    pub async fn on_connected_hint(&self, from: &str) -> RelayResult<()> {
-        if from != "host" && !from.is_empty() {
-            return Ok(());
-        }
-        let mut state = self.state.lock().unwrap();
-        if state.in_flight {
-            state.connected_hint = true;
-        }
-        Ok(())
-    }
-
-    /// 失败收口：异步写回需持有 Arc（跨任务判活）。
-    pub async fn fail(self: &Arc<Self>, attempt: Attempt, reason: String) {
-        self.fail_inner(attempt, reason).await;
-    }
-
-    async fn fail_inner(&self, attempt: Attempt, reason: String) {
-        let current = {
-            let mut state = self.state.lock().unwrap();
-            if attempt != state.attempt || state.done {
-                return;
-            }
-            state.done = true;
-            state.in_flight = false;
-            state.punch_live_attempt = None;
-            state.attempt
-        };
-        let _ = current;
-        self.stop_transports().await;
-        let _ = reason;
-    }
-
-    async fn punch_flow(&self, attempt: Attempt, target: SocketAddr) -> RelayResult<()> {
-        let socket = Arc::new(
-            UdpSocket::bind("0.0.0.0:0")
-                .await
-                .map_err(|error| RelayError::Transport(error.to_string()))?,
-        );
-        let punched = self
-            .puncher
-            .punch(PunchRequest {
-                target,
-                timeout: RELAY_PUNCH_TIMEOUT,
-            })
-            .await?
-            .ok_or_else(|| RelayError::Transport("打洞未成功".into()))?;
-        let _ = socket;
-        let transport = Arc::clone(&punched.transport);
-        if let Ok(bridge) = self.factory.whole(Arc::clone(&transport)).await {
-            let listener = TcpListener::bind("127.0.0.1:0")
-                .await
-                .map_err(|error| RelayError::Transport(error.to_string()))?;
-            let address = listener
-                .local_addr()
-                .map_err(|error| RelayError::Transport(error.to_string()))?;
-            let key = transport.key();
-            self.transports.lock().unwrap().insert(key, transport);
-            self.bridge(address, listener, bridge).await;
-        } else {
-            let key = transport.key();
-            self.transports.lock().unwrap().insert(key, transport);
-        }
-        let valid = {
-            let state = self.state.lock().unwrap();
-            attempt == state.attempt && !state.done && state.in_flight
-        };
-        if !valid {
-            self.stop_transports().await;
-            return Err(RelayError::Stale);
-        }
-        {
-            let mut state = self.state.lock().unwrap();
-            state.done = true;
-            state.in_flight = false;
-            state.punch_live_attempt = None;
-        }
-        let client_id = self.client_id.lock().unwrap().clone();
-        self.signaling
-            .send(
-                "relay_ready",
-                "host",
-                serde_json::json!({"clientId": client_id}),
-            )
-            .await
-    }
-
-    async fn bridge(
-        &self,
-        _address: SocketAddr,
-        listener: TcpListener,
-        stream: Arc<AsyncReadWrite>,
-    ) {
-        tokio::spawn(async move {
-            if let Ok((tcp, _)) = listener.accept().await {
-                let (mut tcp_read, mut tcp_write) = tokio::io::split(tcp);
-                let (mut peer_read, mut peer_write) = tokio::io::split(SharedStream::new(stream));
-                let _ = tokio::select! {
-                    left = copy_half(&mut tcp_read, &mut peer_write) => left,
-                    right = copy_half(&mut peer_read, &mut tcp_write) => right,
-                };
-            }
-        });
-    }
-
-    async fn stop_transports(&self) {
-        let transports: Vec<_> = self
-            .transports
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, transport)| transport)
-            .collect();
-        for transport in transports {
-            transport.close();
-        }
-    }
-}
-
-impl PunchedTransport {
-    fn transport(&self, attempt: Attempt) -> Arc<dyn Transport> {
-        Arc::new(PunchedHandle {
-            socket: Arc::clone(&self.socket),
-            peer: self.peer,
-            epoch: Epoch(attempt.0),
-        })
-    }
-}
-
 struct PunchedHandle {
-    socket: Arc<UdpSocket>,
     peer: SocketAddr,
     epoch: Epoch,
 }
@@ -773,7 +526,6 @@ impl Puncher for UdpPuncher {
         .await
         .map_err(|_| RelayError::Transport("打洞未成功".into()))??;
         let transport = Arc::new(PunchedHandle {
-            socket: Arc::clone(&socket),
             peer: request.target,
             epoch: Epoch(1),
         });
@@ -809,16 +561,6 @@ pub async fn start_guest_bridge(
     Ok((address, task))
 }
 
-pub async fn connect_local(address: SocketAddr) -> RelayResult<Arc<AsyncReadWrite>> {
-    let stream = TcpStream::connect(address)
-        .await
-        .map_err(|error| RelayError::Transport(error.to_string()))?;
-    stream
-        .set_nodelay(true)
-        .map_err(|error| RelayError::Transport(error.to_string()))?;
-    Ok(Arc::new(stream))
-}
-
 pub fn safe_error(error: &APIError) -> String {
     if error.code.is_empty() {
         "NETWORK".into()
@@ -830,6 +572,7 @@ pub fn safe_error(error: &APIError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpStream;
 
     #[test]
     fn player_relay_round_is_eight_seconds() {

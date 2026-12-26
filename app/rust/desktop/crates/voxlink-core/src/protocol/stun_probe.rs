@@ -13,41 +13,34 @@ use tokio::sync::{mpsc, oneshot};
 use super::stun::{self, StunMappedAddr};
 
 // ---- StunProbe.java:22-42 声明的全部常量（值逐条抄录）----
-pub const STUN_PROBE_TIMEOUT_MS: u64 = 8000; // 死常量；probe 写死 8000
+pub const STUN_PROBE_TIMEOUT_MS: u64 = 8000;
 /// RFC 5780 行为探测的单次等待。对齐 Java 旧实现 `socket.setSoTimeout(800)`：
 /// 行为探测要连发 3~4 个请求，用 8s 会让一次 NAT 判定拖到半分钟以上。
 pub const STUN_BEHAVIOR_TIMEOUT_MS: u64 = 800;
-pub const STUN_DISCOVER_TIMEOUT_MS: u64 = 800; // 死常量；各探测写死 800
-pub const STUN_DUAL_STUN_TIMEOUT_MS: u64 = 800; // 死常量（同上）
-pub const STUN_INITIAL_RTO_MS: i64 = 200; // 死常量；resendDelay 写死 200
-pub const STUN_MAX_RETRANSMISSIONS: usize = 2; // 死常量；循环写死 <=2
-pub const STUN_MAX_RTO_MS: i64 = 800; // 死常量；resendDelay 上限 800
-pub const STUN_RECV_POLL_MS: u64 = 100; // 死常量；setSoTimeout(100)
-pub const STUN_DEFAULT_PORT: i32 = 3478; // 死常量；parseStunUrl 写死
-pub const STUN_EASY_SYM_PORT_DELTA_TH: i32 = 100; // 生效阈值
-pub const STUN_EASY_SYM_PORT_DELTA_FALLBK: i32 = 200; // 死常量；判定处内联
-pub const STUN_SYM_GRADE_SPAN_EASY_MAX: i32 = 15; // 生效阈值
-pub const STUN_SYM_GRADE_SAMPLE_SERVERS: usize = 4; // 生效上限
-pub const STUN_ATTR_CHANGE_REQUEST: u8 = 3; // 死常量；构造函数内联
-pub const STUN_CHANGE_IP_FLAG: u8 = 4; // 死常量；构造函数内联
-pub const STUN_CHANGE_PORT_FLAG: u8 = 2; // 死常量；构造函数内联
-pub const STUN_RFC5780_MAX_TRIES: usize = 3; // 死常量；detectNatType 内联
-pub const STUN_PROBE_CACHE_TTL_MS: i64 = 300000; // 磁盘 TTL 由 stun_cache 同值负责
-pub const STUN_WARM_REUSE_TTL_MS: i64 = 20000; // 生效（热缓存）
-pub const STUN_TIMEOUT_MULTIPLIER: u64 = 2; // 死常量，全类无引用
-pub const STUN_SYM_DETECT_TIMEOUT_MS: u64 = 1500; // EasySym 采样超时
+pub const STUN_DISCOVER_TIMEOUT_MS: u64 = 800;
+pub const STUN_DUAL_STUN_TIMEOUT_MS: u64 = 800;
+pub const STUN_INITIAL_RTO_MS: i64 = 200;
+pub const STUN_MAX_RETRANSMISSIONS: usize = 2;
+pub const STUN_MAX_RTO_MS: i64 = 800;
+pub const STUN_RECV_POLL_MS: u64 = 100;
+pub const STUN_DEFAULT_PORT: i32 = 3478;
+pub const STUN_EASY_SYM_PORT_DELTA_TH: i32 = 100;
+pub const STUN_EASY_SYM_PORT_DELTA_FALLBK: i32 = 200;
+pub const STUN_SYM_GRADE_SPAN_EASY_MAX: i32 = 15;
+pub const STUN_SYM_GRADE_SAMPLE_SERVERS: usize = 4;
+pub const STUN_ATTR_CHANGE_REQUEST: u8 = 3;
+pub const STUN_CHANGE_IP_FLAG: u8 = 4;
+pub const STUN_CHANGE_PORT_FLAG: u8 = 2;
+// 磁盘 TTL 由 stun_cache 同值负责
+pub const STUN_WARM_REUSE_TTL_MS: i64 = 20000;
+pub const STUN_SYM_DETECT_TIMEOUT_MS: u64 = 1500;
 
 // 方法体内写死的字面量（源码里没有名字，逐值抄录以便对齐）：
-pub const STUN_RECV_BUF_LEN: usize = 576; // 各 receive 缓冲区
-pub const STUN_RFC5780_SO_TO_MS: u64 = 800; // RFC5780 入口 soTimeout
-pub const STUN_TRY_RECV_SO_TO_MS: u64 = 800; // tryRecvMapped 读超时
-pub const STUN_TRY_RECV_RESTORE_MS: u64 = 8000; // 收尾硬恢复（源码 quirk）
+pub const STUN_RECV_BUF_LEN: usize = 576;
 pub const STUN_DELTA_WINDOW_MS: u64 = 8000; // 两服务器采样窗口
 pub const STUN_ALT_PORT_MAX_TRIES: i32 = 3; // 异端口确认 alt=1..3
 pub const STUN_PROBE_LATCH_NEED: usize = 2; // 两个可达即收口
 pub const STUN_PROBE_LATCH_WAIT_MS: u64 = 10000; // 收口最长等待
-pub const STUN_ERROR_RESPONSE_TYPE: u16 = 0x0111; // 错误响应 273
-pub const STUN_BINDING_SUCCESS: u16 = stun::STUN_RESPONSE_TYPE; // 257，复用 stun.rs 常量
 pub const STUN_ALT_PORT_THRESHOLD_T: i32 = 100; // 回落阈值有效分支
 pub const STUN_ALT_PORT_FALLBACK_T: i32 = 200; // 回落阈值兜底分支
 
@@ -93,18 +86,6 @@ pub type StunCacheClearFn = Arc<dyn Fn() + Send + Sync>;
 
 static STUN_CACHE_SAVE_FN: RwLock<Option<StunCacheSaveFn>> = RwLock::new(None);
 static STUN_CACHE_CLEAR_FN: RwLock<Option<StunCacheClearFn>> = RwLock::new(None);
-
-pub fn set_stun_cache_save(func: StunCacheSaveFn) {
-    *STUN_CACHE_SAVE_FN
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(func);
-}
-
-pub fn set_stun_cache_clear(func: StunCacheClearFn) {
-    *STUN_CACHE_CLEAR_FN
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(func);
-}
 
 fn stun_cache_save(nat_type: &str, mapped_ip: &str, mapped_port: i32, stun_urls: &[String]) {
     let guard = STUN_CACHE_SAVE_FN
@@ -338,10 +319,6 @@ impl std::fmt::Display for StunIoError {
             Self::Io(e) => write!(f, "{e}"),
         }
     }
-}
-
-pub fn stun_is_timeout(err: &StunIoError) -> bool {
-    matches!(err, StunIoError::Timeout)
 }
 
 // soTimeout 状态等价 Java DatagramSocket.setSoTimeout。
@@ -1251,11 +1228,6 @@ pub fn stun_probe_async(groups: &[Vec<String>]) -> StunProbeFuture {
     future
 }
 
-// probeNatType：探测失败返回 Unknown。
-pub async fn stun_probe_nat_type(groups: &[Vec<String>]) -> StunNatType {
-    stun_probe_server_groups(groups).await.nat_type
-}
-
 // ---- RFC 5780 行为探测 ----
 
 /// 单次 RFC 5780 行为探测的结果。
@@ -1476,29 +1448,10 @@ pub fn stun_invalidate_cache() {
     stun_cache_clear();
 }
 
-// getLastProbeLocalIp。
-pub fn stun_last_probe_local_ip() -> String {
-    lock(&STUN_LAST_IP).ip.clone()
-}
-
 pub fn stun_set_last_probe_local_ip(ip: &str) {
     let mut state = lock(&STUN_LAST_IP);
     state.ip = ip.to_string();
     state.set_once = true;
-}
-
-// isNetworkChanged：last 为空/unknown 时，拿到真 IP 即算变更；
-// 一直是 unknown 不算（保留源码 M7 修正语义）。
-pub async fn stun_network_changed() -> bool {
-    let (last, known) = {
-        let state = lock(&STUN_LAST_IP);
-        (state.ip.clone(), state.set_once)
-    };
-    let current = stun_detect_local_ip().await;
-    if !known || last.is_empty() || last == "unknown" {
-        return current != "unknown";
-    }
-    last != current
 }
 
 // detectLocalIp：UDP 连 8.8.8.8:53 取路由源地址，失败 "unknown"。
@@ -1517,61 +1470,6 @@ pub async fn stun_detect_local_ip() -> String {
 }
 
 // ---- RFC5780 细分（detectNatTypeWithRfc5780 / sendChangeRequest）----
-
-// 发 CHANGE-REQUEST；Some(来源地址) = 服务器应答成功，None = 无响应/错误/不匹配。
-pub async fn stun_send_change_request(
-    sk: &mut StunSocket,
-    stun_host: &str,
-    stun_port: i32,
-    change_ip: bool,
-    change_port: bool,
-) -> Option<SocketAddr> {
-    let raddr = match stun_resolve_host(stun_host, stun_port).await {
-        Ok(a) => a,
-        Err(e) => {
-            stun_probe_log("debug", &format!("CHANGE-REQUEST failed: {}", e));
-            return None;
-        }
-    };
-    let req = stun_build_request_with_change(change_ip, change_port);
-    if let Err(e) = sk.send(&req, raddr).await {
-        stun_probe_log("debug", &format!("CHANGE-REQUEST failed: {}", e));
-        return None;
-    }
-    let mut buf = [0u8; STUN_RECV_BUF_LEN];
-    let (n, from) = match sk.recv(&mut buf).await {
-        Ok(v) => v,
-        Err(_) => return None,
-    };
-    let resp = buf[..n].to_vec();
-    if resp.len() >= 20 && stun_match_transaction(&resp, &req) {
-        let typ = u16::from_be_bytes([resp[0], resp[1]]);
-        if typ == STUN_ERROR_RESPONSE_TYPE {
-            stun_probe_log("info", "STUN error response, RFC5780 not supported");
-            return None;
-        }
-        if typ != STUN_BINDING_SUCCESS {
-            return None;
-        }
-        return Some(from);
-    }
-    None
-}
-
-// tryRecvMapped：读超时 800ms，收尾硬恢复 8000ms（源码 quirk，照抄）。
-pub async fn stun_try_recv_mapped(
-    sk: &mut StunSocket,
-    req: &[u8],
-    _raddr: &SocketAddr,
-) -> Option<StunMappedAddr> {
-    let mut buf = [0u8; STUN_RECV_BUF_LEN];
-    sk.set_so_timeout(Duration::from_millis(STUN_TRY_RECV_SO_TO_MS));
-    let result = sk.recv(&mut buf).await;
-    sk.set_so_timeout(Duration::from_millis(STUN_TRY_RECV_RESTORE_MS));
-    let (n, _) = result.ok()?;
-    let resp = buf[..n].to_vec();
-    stun::parse_response(&resp, req).ok()
-}
 
 // ---- 主判定：RFC5780 → 两服务器 delta → 异端口确认 → 分级（detectNatType）----
 

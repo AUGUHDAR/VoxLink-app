@@ -729,11 +729,6 @@ impl AutoRelayDirector {
         BgProbeAction::Probe
     }
 
-    /// 黄金期是否应主动找玩家中继（仅 3~6 分钟阶段）。
-    pub fn bg_want_player_relay(&self, started_at_ms: i64) -> bool {
-        crate::relay::golden::want_player_relay(self.now() - started_at_ms)
-    }
-
     // ---- 统一复位（CM:13056-13068）----
 
     /// 会话起点与"一切连接工作停止"两处都要调。
@@ -1513,7 +1508,6 @@ mod tests {
         logs: Arc<Mutex<Vec<String>>>,
         input: DirectorInput,
         punch_ms: i64,
-        stop: bool,
     }
 
     impl CountingHost {
@@ -1523,7 +1517,6 @@ mod tests {
                 logs: Arc::new(Mutex::new(Vec::new())),
                 input,
                 punch_ms: input.punch_ms,
-                stop: false,
             }
         }
     }

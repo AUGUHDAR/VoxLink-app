@@ -30,7 +30,6 @@ pub const LOG_HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const LOG_FAILURE_DELAY: Duration = Duration::from_secs(5);
 pub const LOG_MIN_AGE_FOR_QUIT: Duration = Duration::from_secs(30);
 pub const LOG_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
-pub const LOG_SHUTDOWN_CONNECT: Duration = Duration::from_secs(4);
 pub const LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const LOG_MAX_ATTEMPTS: u32 = 3;
 pub const LOG_RETRY_DELAY: Duration = Duration::from_secs(15);
@@ -44,7 +43,6 @@ pub const LOG_POSTPONE_INTERVAL: Duration = Duration::from_secs(15);
 pub const LOG_FLUSH_ON_DISARM_DELAY: Duration = Duration::from_millis(200);
 pub const LOG_IMMEDIATE_DELAY: Duration = Duration::from_millis(1);
 pub const LOG_RATE_LIMITED_RETRY_SEC: u32 = 15;
-pub const LOG_MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 pub type LogFilesProvider = dyn Fn() -> Option<LogFiles> + Send + Sync;
 pub type LogSink = dyn Fn(&str, &str) + Send + Sync;
@@ -231,25 +229,8 @@ impl LogUploadConfig {
         }
     }
 
-    pub fn with_log_files(mut self, provider: Arc<LogFilesProvider>) -> Self {
-        self.log_files = Some(provider);
-        self
-    }
-
-    pub fn with_event_sink(mut self, sink: Arc<EventSink>) -> Self {
-        self.event_sink = Some(sink);
-        self
-    }
-
     pub fn with_log_sink(mut self, sink: Arc<LogSink>) -> Self {
         self.log_sink = Some(sink);
-        self
-    }
-
-    /// 覆盖上报的客户端类型（桌面 app / CLI cli）。
-    /// 安卓恒为 android，与桌面区分开，便于后台按平台定位问题。
-    pub fn with_client_type(mut self, client_type: impl Into<String>) -> Self {
-        self.client_type = client_type.into();
         self
     }
 }
@@ -837,11 +818,7 @@ impl LogUploadManager {
         log_upload_client_type(&self.config.client_type, self.config.android)
     }
     fn route(&self, route: &str) -> String {
-        format!(
-            "{}/{}",
-            self.config.server_url.trim_end_matches('/'),
-            route.trim_start_matches('/')
-        )
+        route_url(&self.config.server_url, route)
     }
     fn notify_worker(&self) {
         let _ = self.commands.send(());
@@ -852,16 +829,6 @@ impl LogUploadManager {
         if let Some(sink) = &self.config.log_sink {
             sink(level, &clean);
         }
-    }
-
-    /// 生产路径的"是否该在此时上传"判据（对齐 Java `LogUploadManager.runUpload`）。
-    ///
-    /// 三种结局：
-    /// - `Proceed`：该传了（链路已静默，或从未建立过连接）
-    /// - `Postpone`：连接还不满稳定窗，推迟到 `postpone_delay` 后再判
-    /// - `Skip`：连接已稳定超过 120s，这是成功会话，不该占失败样本池
-    fn upload_gate(&self, code: &str) -> UploadGate {
-        upload_gate_for(code, &self.config, &self.shared)
     }
 
     #[cfg(test)]
@@ -1611,11 +1578,12 @@ fn mark_uploaded_for(shared: &std::sync::Weak<Mutex<Shared>>) -> Option<Arc<Uplo
 }
 
 fn route(config: &LogUploadConfig, route: &str) -> String {
-    format!(
-        "{}/{}",
-        config.server_url.trim_end_matches('/'),
-        route.trim_start_matches('/')
-    )
+    route_url(&config.server_url, route)
+}
+
+/// 服务端只认 `?route=/x`（或 `/api/v1/x`）：裸拼 `/log/status` 在生产是 404。
+fn route_url(server_url: &str, route: &str) -> String {
+    format!("{}/?route={}", server_url.trim_end_matches('/'), route)
 }
 
 fn build_payload_for(config: &LogUploadConfig) -> Option<Vec<u8>> {

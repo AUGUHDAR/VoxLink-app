@@ -13,7 +13,13 @@
   var FED_LEN = 7;   // 互通导入码 HL+5（RoomCodeRouter.java:8,24-26）
   var els = {};
   var probing = false;
+  var probeAgain = false;
+  var joining = false;
   var probedHasPassword = false;
+
+  function codeReady(code) {
+    return code.length === VOX_LEN || (code.length === FED_LEN && code.slice(0, 2) === "HL");
+  }
 
   function cacheEls() {
     els.allInputs = VL.$$("#code-inputs input");
@@ -48,8 +54,7 @@
   }
 
   function isFull() {
-    var code = getCode();
-    return code.length === VOX_LEN || (code.length === FED_LEN && code.slice(0, 2) === "HL");
+    return codeReady(getCode());
   }
 
   function clearError() {
@@ -78,24 +83,29 @@
   /* ---------------- RoomInfo 探测 ---------------- */
   async function probe() {
     var code = getCode();
-    if (code.length < VOX_LEN) {
+    if (!codeReady(code)) {
       els.preview.classList.add("hidden");
       els.pwField.classList.add("hidden");
       probedHasPassword = false;
+      probeAgain = false;
       return;
     }
-    if (probing) return;
+    if (probing) {
+      probeAgain = true;
+      return;
+    }
     probing = true;
     try {
       var data = await VL.api("RoomInfo", code);
+      if (getCode() !== code) return;
       probedHasPassword = !!(data && data.hasPassword);
       els.previewName.textContent = (data && data.name) || VL.t("voxlink.app.room.unnamed", "未命名房间");
       els.previewLock.hidden = !probedHasPassword;
       els.preview.classList.remove("hidden");
       els.pwField.classList.toggle("hidden", !probedHasPassword);
-      els.error.classList.add("hidden");
       if (probedHasPassword) els.pw.focus();
     } catch (e) {
+      if (getCode() !== code) return;
       probedHasPassword = false;
       els.preview.classList.add("hidden");
       els.pwField.classList.add("hidden");
@@ -104,13 +114,19 @@
       } else if (e.code !== "NO_BACKEND") {
         showError(VL.errText(e));
       }
+    } finally {
+      probing = false;
+      if (probeAgain) {
+        probeAgain = false;
+        probe();
+      }
     }
-    probing = false;
   }
   var probeDebounced = VL.debounce(probe, 350);
 
   /* ---------------- 加入 ---------------- */
   async function join() {
+    if (joining) return;
     clearError();
     var code = getCode();
     if (!isFull()) {
@@ -122,6 +138,7 @@
       return;
     }
     var password = els.pw.value;
+    joining = true;
     setBusy(true);
     try {
       var data = await VL.api("JoinRoom", JSON.stringify({ code: code, password: password }));
@@ -139,8 +156,10 @@
       } else if (e.code !== "NO_BACKEND") {
         showError(VL.errText(e));
       }
+    } finally {
+      joining = false;
+      setBusy(false);
     }
-    setBusy(false);
   }
 
   function setBusy(b) {
@@ -199,6 +218,8 @@
           inputs[myIdx - 1].value = "";
           syncLen();
           updateFilledStyle();
+          clearError();
+          probeDebounced();
           ev.preventDefault();
         } else if (ev.key === "Enter") {
           join();

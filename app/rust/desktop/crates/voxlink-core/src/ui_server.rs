@@ -233,6 +233,13 @@ async fn api_output(server: &UiServer, method: &str, body: &str) -> Envelope {
             Ok(data) => Envelope::ok(data),
             Err(error) => error.into_envelope(),
         },
+        "DetectGamePort" => match parse_port_input(body) {
+            Some(port) => Envelope::ok(crate::platform::detect_game_port(port).await),
+            None => Envelope::error(
+                crate::ErrorCode::InvalidParams,
+                "端口号无效（应为 1-65535）",
+            ),
+        },
         "GetRoomMods" => {
             let code = field_or_raw(body, "code");
             if code.is_empty() {
@@ -325,6 +332,36 @@ async fn api_output(server: &UiServer, method: &str, body: &str) -> Envelope {
                 std::time::Duration::from_secs(1800),
             )
             .await
+        }
+        "LogInfo" => Envelope::ok(log_info_payload()),
+        "ClearLogs" => Envelope::ok(clear_logs_payload()),
+        "SetLogDir" => {
+            let dir = match parse_json_argument(body) {
+                Some(Value::String(dir)) => dir,
+                Some(Value::Object(object)) => object
+                    .get("dir")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                _ => body.trim().to_owned(),
+            };
+            let path = crate::settings::default_settings_path();
+            let mut settings = AppSettings::load(&path);
+            settings.log_dir = dir.trim().to_owned();
+            match settings.save(&path) {
+                Ok(()) => Envelope::ok(json!({
+                    "dir": settings.log_dir_path().to_string_lossy(),
+                    "restartRequired": true
+                })),
+                Err(error) => error.into_envelope(),
+            }
+        }
+        "OpenLogDir" => {
+            let settings = AppSettings::load(crate::settings::default_settings_path());
+            Envelope::ok(json!({
+                "opened": false,
+                "dir": settings.log_dir_path().to_string_lossy()
+            }))
         }
         "LogUploadStatus" => {
             let status = server.state.logs.status();
@@ -513,6 +550,64 @@ fn save_log_upload_enabled(enabled: bool) -> Result<(), crate::CoreError> {
     settings.save(&path)
 }
 
+fn log_info_payload() -> Value {
+    let settings = AppSettings::load(crate::settings::default_settings_path());
+    let dir = settings.log_dir_path();
+    let mut size_bytes = 0_u64;
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let size = meta.len();
+            size_bytes += size;
+            files.push(json!({
+                "name": entry.file_name().to_string_lossy(),
+                "size": size
+            }));
+        }
+    }
+    files.sort_by(|a, b| {
+        a.get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .cmp(b.get("name").and_then(Value::as_str).unwrap_or_default())
+    });
+    json!({
+        "dir": dir.to_string_lossy(),
+        "exists": dir.exists(),
+        "sizeBytes": size_bytes,
+        "files": files,
+        "uploadEnabled": settings.log_upload_enabled(),
+        "custom": !settings.log_dir.trim().is_empty()
+    })
+}
+
+fn clear_logs_payload() -> Value {
+    let settings = AppSettings::load(crate::settings::default_settings_path());
+    let dir = settings.log_dir_path();
+    let mut removed = 0_u32;
+    let mut freed_bytes = 0_u64;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+                freed_bytes += size;
+            }
+        }
+    }
+    json!({"removed": removed, "freedBytes": freed_bytes})
+}
+
 fn settings_value() -> Value {
     let settings = AppSettings::load(crate::settings::default_settings_path());
     json!({
@@ -527,6 +622,22 @@ fn settings_value() -> Value {
         "autoUpdate": settings.auto_update(),
         "logUploadEnabled": settings.log_upload_enabled()
     })
+}
+
+fn parse_port_input(body: &str) -> Option<u16> {
+    let raw = match serde_json::from_str::<Value>(body) {
+        Ok(Value::Number(number)) => number.as_u64().map(|port| port.to_string()),
+        Ok(Value::String(text)) => Some(text),
+        Ok(Value::Object(object)) => object.get("port").and_then(|value| match value {
+            Value::Number(number) => number.as_u64().map(|port| port.to_string()),
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+    .unwrap_or_else(|| field_or_raw(body, "port"));
+    let port = raw.trim().parse::<u32>().ok()?;
+    (1..=65535).contains(&port).then_some(port as u16)
 }
 
 fn field_or_raw(body: &str, field: &str) -> String {
@@ -959,6 +1070,56 @@ mod tests {
         assert_eq!(sanitize_file_name("a:b*.jar"), "b_.jar");
         #[cfg(unix)]
         assert_eq!(sanitize_file_name("a:b*.jar"), "a_b_.jar");
+    }
+
+    #[tokio::test]
+    async fn log_info_clear_logs_and_set_dir_routes_work() {
+        let _home = HomeOverride::enter();
+        let server = UiServer::with_token(Arc::new(ServiceState::new()), "test-token".to_owned());
+        let dir = crate::settings::home_dir().join("logs");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.log"), b"hello").unwrap();
+        fs::write(dir.join("b.log"), b"world!").unwrap();
+
+        let info = api_output(&server, "LogInfo", "{}").await;
+        let info: Value = serde_json::from_str(&info.to_json_string()).unwrap();
+        assert_eq!(info["ok"], true);
+        assert_eq!(info["data"]["files"].as_array().unwrap().len(), 2);
+        assert_eq!(info["data"]["sizeBytes"], 11);
+        assert_eq!(info["data"]["custom"], false);
+
+        let cleared = api_output(&server, "ClearLogs", "{}").await;
+        let cleared: Value = serde_json::from_str(&cleared.to_json_string()).unwrap();
+        assert_eq!(cleared["ok"], true);
+        assert_eq!(cleared["data"]["removed"], 2);
+        assert_eq!(cleared["data"]["freedBytes"], 11);
+        assert!(!dir.join("a.log").exists());
+
+        let custom = dir.join("custom-logs");
+        let changed = api_output(
+            &server,
+            "SetLogDir",
+            &serde_json::json!({"dir": custom.to_string_lossy()}).to_string(),
+        )
+        .await;
+        let changed: Value = serde_json::from_str(&changed.to_json_string()).unwrap();
+        assert_eq!(changed["ok"], true);
+        assert_eq!(changed["data"]["dir"], custom.to_string_lossy().as_ref());
+        let info = api_output(&server, "LogInfo", "{}").await;
+        let info: Value = serde_json::from_str(&info.to_json_string()).unwrap();
+        assert_eq!(info["data"]["custom"], true);
+        assert_eq!(info["data"]["dir"], custom.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn parse_port_input_accepts_number_string_and_object() {
+        assert_eq!(parse_port_input("25565"), Some(25565));
+        assert_eq!(parse_port_input("\"65239\""), Some(65239));
+        assert_eq!(parse_port_input(r#"{"port":19132}"#), Some(19132));
+        assert_eq!(parse_port_input(r#"{"port":"25565"}"#), Some(25565));
+        assert_eq!(parse_port_input("0"), None);
+        assert_eq!(parse_port_input("70000"), None);
+        assert_eq!(parse_port_input("abc"), None);
     }
 
     #[test]

@@ -3,7 +3,6 @@
 //! 产出的 `host_mapped_ports` 是房客生日多端口扇出的输入。
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,8 +10,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
 use crate::punch::MappedAddr;
-use crate::punch_driver::profile_effective_port_range;
-use crate::punch_profile::{PunchParams, PunchProfile};
+use crate::punch_profile::PunchProfile;
 
 /// 单 socket 双 STUN 的回包。
 #[derive(Debug, Clone, Default)]
@@ -287,12 +285,6 @@ pub fn host_drift_sync_needed(result: &HostArrayResult, last_ports: &[i32]) -> b
     current != last_ports
 }
 
-/// 每轮目标端口带宽（Go `CM:4547-4549`）：端口范围 × socket 数上限。
-pub fn host_sweep_bandwidth(profile: &PunchProfile, params: &PunchParams, group_len: usize) -> i32 {
-    let range = profile_effective_port_range(profile, params);
-    range.saturating_mul(group_len.min(64) as i32)
-}
-
 /// 供引擎用的端口列表（去重后保序）。
 pub fn announced_ports(result: &HostArrayResult) -> Vec<i32> {
     let mut seen = BTreeSet::new();
@@ -303,11 +295,6 @@ pub fn announced_ports(result: &HostArrayResult) -> Vec<i32> {
         }
     }
     out
-}
-
-/// 本机任一 UDP socket 的本地地址（诊断用）。
-pub fn local_socket_addr(sock: &UdpSocket) -> Option<SocketAddr> {
-    sock.local_addr().ok()
 }
 
 #[cfg(test)]

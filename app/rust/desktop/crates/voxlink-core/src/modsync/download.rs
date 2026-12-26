@@ -1,4 +1,5 @@
 use crate::modsync::download_source::SourcePool;
+#[cfg(test)]
 use crate::modsync::hasher::sha1_of_bytes;
 use crate::modsync::segmented::{self, SegmentRequest};
 use crate::modsync::ModSyncEntry;
@@ -56,14 +57,6 @@ impl DownloadError {
 
     pub fn is_permanent(&self) -> bool {
         matches!(self, Self::Permanent(_))
-    }
-
-    fn retryable_message(&self) -> Option<String> {
-        if self.is_permanent() {
-            None
-        } else {
-            Some(self.to_string())
-        }
     }
 }
 
@@ -419,6 +412,7 @@ pub(crate) async fn run_download_loop(
     ));
 }
 
+#[cfg(test)]
 pub(crate) async fn download_verified<F>(
     client: &Client,
     raw_url: &str,
@@ -447,6 +441,7 @@ where
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn download_verified_with_sources<F>(
     client: &Client,
@@ -480,6 +475,7 @@ where
 }
 
 // 完整入口：有 size 走分片。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn download_verified_full<F>(
     client: &Client,
@@ -652,6 +648,7 @@ pub(crate) fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
+#[cfg(test)]
 pub(crate) fn sha1_hex(data: &[u8]) -> String {
     sha1_of_bytes(data)
 }
@@ -672,6 +669,7 @@ pub(crate) fn response_success(data: Value) -> Value {
     json!({"ok": true, "data": data})
 }
 
+#[cfg(test)]
 pub(crate) fn response_error(code: &str, message: &str) -> Value {
     json!({"ok": false, "error": code, "message": message})
 }

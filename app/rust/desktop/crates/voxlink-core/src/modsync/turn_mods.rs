@@ -25,8 +25,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// 节点可用性缓存时长。
 const NODE_TTL_MS: u128 = 120_000;
-/// 单次会话最多上传条数。
-const MAX_UPLOADS_PER_SESSION: usize = 20;
 
 /// 死节点缓存：base_url → 失效截止时间（毫秒时间戳）。
 static NODE_DEAD_UNTIL: std::sync::LazyLock<Mutex<Vec<(String, u128)>>> =
@@ -232,39 +230,6 @@ pub async fn upload(base_url: &str, room: &str, jar: &Path, sha1: &str) -> bool 
             false
         }
     }
-}
-
-/// 批量上传小众模组（≤5MB，单次最多 20 条）。
-pub async fn upload_unknown_mods(
-    base_url: &str,
-    room: &str,
-    jars: &[(std::path::PathBuf, String)],
-) -> usize {
-    if base_url.is_empty() || jars.is_empty() {
-        return 0;
-    }
-    let mut ok = 0;
-    let mut attempted = 0;
-    for (jar, sha1) in jars {
-        if attempted >= MAX_UPLOADS_PER_SESSION {
-            tracing::info!(cap = MAX_UPLOADS_PER_SESSION, "TURN 上传达到单次上限");
-            break;
-        }
-        let Ok(meta) = std::fs::metadata(jar) else {
-            continue;
-        };
-        if !worth_uploading(meta.len()) {
-            continue;
-        }
-        attempted += 1;
-        if upload(base_url, room, jar, sha1).await {
-            ok += 1;
-        }
-    }
-    if attempted > 0 {
-        tracing::info!(ok, attempted, "TURN 小众模组上传完成");
-    }
-    ok
 }
 
 #[cfg(test)]

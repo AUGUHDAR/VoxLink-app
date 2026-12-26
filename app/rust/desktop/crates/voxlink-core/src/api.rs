@@ -8,7 +8,7 @@ use std::error::Error as StdError;
 use std::time::Duration;
 use thiserror::Error;
 
-pub const HTTP_USER_AGENT: &str = "VoxLink-App/1.0.3";
+pub const HTTP_USER_AGENT: &str = "VoxLink-App/1.0.4";
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_RESPONSE_LEN: u64 = 4 << 20;
 

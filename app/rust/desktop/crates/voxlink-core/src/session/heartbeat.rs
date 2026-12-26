@@ -152,10 +152,6 @@ impl HeartbeatError {
             &error.message
         })
     }
-
-    pub fn is_fatal(&self) -> bool {
-        self.fatal_message().is_some()
-    }
 }
 
 impl From<serde_json::Error> for HeartbeatError {

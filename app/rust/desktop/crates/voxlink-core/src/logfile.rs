@@ -43,9 +43,6 @@ impl LogLevel {
 pub fn log_file_level_name(level: &str) -> &'static str {
     LogLevel::parse(level).name()
 }
-pub fn log_file_in_latest(level: &str) -> bool {
-    LogLevel::parse(level) != LogLevel::Debug
-}
 
 fn pattern(source: &str) -> &'static Regex {
     static IPV4: OnceLock<Regex> = OnceLock::new();

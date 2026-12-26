@@ -10,6 +10,8 @@
 (function (VL) {
   var els = {};
   var current = null;
+  var detailSeq = 0;
+  var listSeq = 0;
   var newFiles = [];
   var replyFiles = [];
   var deleteArmed = false;
@@ -104,29 +106,37 @@
   function renderFiles(box, files, onChange) {
     box.innerHTML = files.map(function (p, i) {
       var name = String(p).split(/[\\/]/).pop();
-      return '<span class="chip">' + VL.esc(name) +
-        ' <button type="button" data-rm="' + i + '" title="' +
-        VL.esc(VL.t("voxlink.app.ticket.remove", "移除")) + '">&times;</button></span>';
+      var label = VL.t("voxlink.app.ticket.remove", "移除");
+      return '<span class="chip ticket-chip">' +
+        '<span class="ticket-chip-name">' + VL.esc(name) + "</span>" +
+        '<button type="button" class="ticket-chip-rm" data-rm="' + i + '" aria-label="' +
+        VL.esc(label) + '" title="' + VL.esc(label) + '">&times;</button></span>';
     }).join("");
     box.onclick = function (ev) {
       var btn = ev.target.closest("[data-rm]");
       if (!btn) return;
       files.splice(Number(btn.getAttribute("data-rm")), 1);
       onChange(files);
+      // 重画后按钮的下标才正确；不重画会看着点不动
+      renderFiles(box, files, onChange);
     };
   }
 
   async function refresh(poll) {
+    var seq = ++listSeq;
     try {
       var data = await VL.api(poll ? "TicketPoll" : "TicketList");
+      if (seq !== listSeq) return;
       lastList = data;
       renderList(data);
     } catch (e) {
-      if (e.code !== "NO_BACKEND") { lastList = null; renderList(null); }
+      if (seq !== listSeq) return;
+      if (e.code !== "NO_BACKEND" && !lastList) renderList(null);
     }
   }
 
   async function openDetail(id) {
+    var seq = ++detailSeq;
     current = id;
     replyFiles = [];
     renderFiles(els.replyFiles, replyFiles, function (f) { replyFiles = f; });
@@ -137,10 +147,12 @@
       VL.esc(VL.t("voxlink.ticket.loading", "正在加载工单…")) + "</div>";
     try {
       var d = await VL.api("TicketDetail", id);
+      if (seq !== detailSeq) return;
       lastDetail = d || {};
       renderDetail(lastDetail);
       refresh(false);
     } catch (e) {
+      if (seq !== detailSeq) return;
       lastDetail = null;
       els.thread.innerHTML = '<div class="ticket-msg"><div class="ticket-msg-text">' +
         VL.esc(errText(e)) + "</div></div>";
@@ -288,6 +300,7 @@
     });
 
     els.submit.addEventListener("click", async function () {
+      if (els.submit.disabled) return;
       var text = (els.desc.value || "").trim();
       if (!text && !newFiles.length) {
         setErr(els.newError, errText({ code: "TICKET_EMPTY" }));
@@ -313,20 +326,25 @@
       if (item) openDetail(item.getAttribute("data-tid"));
     });
 
-    VL.$("#ticket-detail-back").addEventListener("click", function () { show("list"); });
+    VL.$("#ticket-detail-back").addEventListener("click", function () {
+      detailSeq++;
+      current = null;
+      show("list");
+    });
 
     // 撤回：线程是 innerHTML 重绘的，所以事件委托挂在容器上。
     // 点一次立刻禁用，免得慢响应下连点两下——那正是后台回复重复发送的同一个毛病。
     els.thread.addEventListener("click", async function (ev) {
       var btn = ev.target.closest(".ticket-msg-retract");
-      if (!btn || !current) return;
+      if (!btn || !current || btn.disabled) return;
+      var id = current;
       if (!window.confirm(VL.t("voxlink.app.ticket.confirm_retract", "撤回这条追问？撤回后会从会话中移除。"))) return;
       var mid = btn.getAttribute("data-mid");
       btn.disabled = true;
       try {
-        await VL.api("TicketRetract", JSON.stringify({ id: current, msg: mid }));
+        await VL.api("TicketRetract", JSON.stringify({ id: id, msg: mid }));
         VL.toast(VL.t("voxlink.ticket.retracted", "已撤回"), "success");
-        openDetail(current);
+        if (current === id) openDetail(id); else refresh(false);
       } catch (e) {
         btn.disabled = false;
         VL.toast(errText(e), "error");
@@ -337,7 +355,8 @@
     });
 
     els.send.addEventListener("click", async function () {
-      if (!current) return;
+      if (!current || els.send.disabled) return;
+      var id = current;
       var text = (els.replyText.value || "").trim();
       if (!text && !replyFiles.length) {
         setErr(els.replyError, errText({ code: "TICKET_EMPTY" }));
@@ -346,12 +365,16 @@
       els.send.disabled = true;
       setErr(els.replyError, "");
       try {
-        await VL.api("TicketReply", JSON.stringify({ id: current, text: text, files: replyFiles }));
-        replyFiles = [];
-        renderFiles(els.replyFiles, replyFiles, function (f) { replyFiles = f; });
-        els.replyText.value = "";
+        await VL.api("TicketReply", JSON.stringify({ id: id, text: text, files: replyFiles }));
         VL.toast(VL.t("voxlink.app.ticket.reply_sent", "追问已发送"), "success");
-        openDetail(current);
+        if (current === id) {
+          replyFiles = [];
+          renderFiles(els.replyFiles, replyFiles, function (f) { replyFiles = f; });
+          els.replyText.value = "";
+          openDetail(id);
+        } else {
+          refresh(false);
+        }
       } catch (e) {
         setErr(els.replyError, errText(e));
       }
@@ -360,7 +383,8 @@
 
     // 删除是两步确认：第一次点亮"再点一次确认"，避免误触丢单号
     els.del.addEventListener("click", async function () {
-      if (!current) return;
+      if (!current || els.del.disabled) return;
+      var id = current;
       if (!deleteArmed) {
         deleteArmed = true;
         els.del.textContent = VL.t("voxlink.app.ticket.confirm_delete", "再点一次确认删除");
@@ -369,11 +393,15 @@
       }
       els.del.disabled = true;
       try {
-        await VL.api("TicketDelete", current);
+        await VL.api("TicketDelete", id);
         VL.toast(VL.t("voxlink.app.ticket.deleted", "已删除"), "success");
         disarmDelete();
-        show("list");
         refresh(false);
+        if (current === id) {
+          detailSeq++;
+          current = null;
+          show("list");
+        }
       } catch (e) {
         setErr(els.replyError, errText(e));
         disarmDelete();

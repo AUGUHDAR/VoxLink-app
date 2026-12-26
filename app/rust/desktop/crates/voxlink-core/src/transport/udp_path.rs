@@ -103,8 +103,6 @@ pub fn standby_action(
     StandbyAction::None
 }
 
-/// 次路径 socket 的读超时（模组 sock.setSoTimeout(100)）。
-pub const RUDP_SECONDARY_READ_TIMEOUT: Duration = Duration::from_millis(100);
 /// recvPathLoop 的读缓冲（模组 new byte[1454]）。
 pub const RUDP_PATH_READ_BUF_SIZE: usize = 1454;
 
@@ -381,16 +379,6 @@ impl RudpConn {
                 })
             })
             .clone()
-    }
-
-    /// 主路径的当前发送目标（漂移后的真值）。
-    pub fn primary_remote(&self) -> Option<SocketAddr> {
-        self.remote_addr()
-    }
-
-    /// 把路径日志接到网络日志（不绑则静默）。
-    pub fn bind_path_log(&self, logf: Option<LogFn>) {
-        *self.paths().logf.write().unwrap() = logf;
     }
 
     /// 主路径 rx 记账入口（recvLoop R4 接线）。

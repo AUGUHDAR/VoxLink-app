@@ -60,10 +60,6 @@ impl EventBus {
     pub fn emit(&self, name: impl Into<String>, data: Value) {
         let _ = self.sender.send(Event::new(name, data));
     }
-
-    pub fn emit_event(&self, event: Event) {
-        let _ = self.sender.send(event);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,16 +83,6 @@ impl Default for SessionSnapshot {
             room: Value::Null,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ConnPhase {
-    P2p,
-    Direct,
-    Prelay,
-    Turn,
-    Fed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,7 +1,9 @@
 use crate::api::{APIError, ApiClient, QueryValues};
+#[cfg(test)]
+use crate::modsync::download::MODSYNC_PROGRESS_EVENT;
 use crate::modsync::download::{
     lang_line, response_success, run_download_loop, DownloadContext, DownloadEmitter,
-    MODSYNC_DOWNLOAD_EVENT, MODSYNC_PROGRESS_EVENT,
+    MODSYNC_DOWNLOAD_EVENT,
 };
 use crate::modsync::{jstr, ModSyncEntry, ModSyncJarScan};
 use regex::Regex;
@@ -37,7 +39,6 @@ const LANG_MC_MISMATCH: &str = "voxlink.modsync.mc_mismatch";
 const LANG_LOADER_MISMATCH: &str = "voxlink.modsync.loader_mismatch";
 const LANG_DISABLED_HINT: &str = "voxlink.modsync.disabled_hint";
 const LANG_DIFF_LINE: &str = "voxlink.modsync.diff_line";
-const LANG_GATE_FAILED: &str = "voxlink.modsync.gate_failed_warn";
 const LANG_UNSUPPORTED: &str = "voxlink.logui.modsync_unsupported";
 const LANG_FETCH_FAILED: &str = "voxlink.logui.modsync_fetch_failed";
 
@@ -122,7 +123,6 @@ impl ManifestTransport for ApiManifestTransport {
 struct GateState {
     gated: HashSet<String>,
     bypassed: HashSet<String>,
-    user_chose: HashSet<String>,
     skipped: HashSet<String>,
 }
 
@@ -197,11 +197,6 @@ impl ModSyncGuestService {
 
     pub fn env(&self) -> &ModSyncGuestEnv {
         &self.env
-    }
-
-    pub fn reset_gate_state_for_test(&self) {
-        *self.gate.lock().unwrap() = GateState::default();
-        *self.pending_note.lock().unwrap() = None;
     }
 
     pub fn is_bypassed(&self, code: &str) -> bool {
@@ -849,19 +844,7 @@ pub fn is_voxlink_code(code: &str) -> bool {
 }
 
 pub fn normalize_file_name(file_name: &str) -> String {
-    static STOP_WORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    let stop_words = STOP_WORDS.get_or_init(|| {
-        HashSet::from([
-            "fabric", "forge", "neoforge", "quilt", "fml", "mc", "all", "for", "the", "with",
-        ])
-    });
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let lower = file_name.to_ascii_lowercase();
-    let lower = lower.strip_suffix(".jar").unwrap_or(&lower);
-    RE.get_or_init(|| Regex::new(r"[^a-z]+").unwrap())
-        .split(lower)
-        .filter(|token| !token.is_empty() && !stop_words.contains(token))
-        .collect()
+    super::resolver::normalize_file_name(file_name)
 }
 
 pub fn clean_text(value: &str) -> String {
@@ -1021,6 +1004,7 @@ fn compute_diff_with_gate(
     output
 }
 
+#[cfg(test)]
 pub fn gate_event_names() -> [&'static str; 2] {
     [MODSYNC_PROGRESS_EVENT, MODSYNC_DOWNLOAD_EVENT]
 }

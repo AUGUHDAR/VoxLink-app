@@ -82,26 +82,50 @@ impl Mock {
                         .nth(1)
                         .unwrap_or("/")
                         .to_owned();
-                    if path == "/github" || path == "/gitee" {
-                        if path == "/github" {
+                    if path == "/github-slow" || path == "/gitee-slow" {
+                        std::thread::sleep(Duration::from_millis(300));
+                        let body = "{}";
+                        let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = stream.write_all(response.as_bytes());
+                        continue;
+                    }
+                    if path == "/github"
+                        || path == "/gitee"
+                        || path == "/github-nosha"
+                        || path == "/gitee-nosha"
+                    {
+                        if path.starts_with("/github") {
                             github_hits.fetch_add(1, Ordering::SeqCst);
                             std::thread::sleep(Duration::from_millis(40));
                         } else {
                             gitee_hits.fetch_add(1, Ordering::SeqCst);
                         }
                         let digest = hex::encode(Sha256::digest(payload.as_ref()));
+                        let no_sha = path.ends_with("-nosha");
+                        let mut assets = vec![
+                            serde_json::json!({"name": "VoxLink-UI-windows-amd64.exe", "browser_download_url": format!("http://{address}/download"), "size": payload.len()}),
+                            serde_json::json!({"name": "VoxLink-App-android-v9.0.0.apk", "browser_download_url": format!("http://{address}/download-apk"), "size": payload.len()}),
+                            serde_json::json!({"name": "VoxLink-UI-linux-arm64", "browser_download_url": format!("http://{address}/download-linux"), "size": payload.len()}),
+                        ];
+                        if !no_sha {
+                            assets[0]["sha256"] = serde_json::json!(digest);
+                            assets[1]["sha256"] = serde_json::json!(digest);
+                        } else {
+                            assets.push(serde_json::json!({
+                                "name": "SHA256SUMS-v9.0.0.txt",
+                                "browser_download_url": format!("http://{address}/sums")
+                            }));
+                        }
                         let body = serde_json::json!({
                             "tag_name": "v9.0.0", "body": "notes",
-                            "assets": [
-                                {"name": "VoxLink-UI-windows-amd64.exe", "browser_download_url": format!("http://{address}/download"), "size": payload.len(), "sha256": digest},
-                                {"name": "VoxLink-UI-linux-arm64", "browser_download_url": format!("http://{address}/download-linux"), "size": payload.len()}
-                            ]
-                        }).to_string();
+                            "assets": assets
+                        })
+                        .to_string();
                         let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len());
                         let _ = stream.write_all(response.as_bytes());
                         continue;
                     }
-                    if path == "/download" {
+                    if path == "/download" || path == "/download-apk" {
                         uploads.fetch_add(1, Ordering::SeqCst);
                         let response = format!(
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -110,6 +134,18 @@ impl Mock {
                         let _ = stream.write_all(response.as_bytes());
                         let _ = stream.write_all(payload.as_ref());
                         let _ = stream.flush();
+                        continue;
+                    }
+                    if path == "/sums" {
+                        let digest = hex::encode(Sha256::digest(payload.as_ref()));
+                        let body = format!(
+                            "{digest}  VoxLink-UI-windows-amd64.exe\n{digest}  VoxLink-App-android-v9.0.0.apk\n"
+                        );
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
                         continue;
                     }
                     let body = "{}";
@@ -269,16 +305,95 @@ async fn source_failure_does_not_hide_other_source() {
 }
 
 #[tokio::test]
-async fn android_returns_manual_update_message_without_network() {
-    let mock = Mock::new(b"binary".to_vec());
+async fn android_check_and_download_stage_apk_without_exe() {
+    let temp = Temp::new();
+    let mock = Mock::new(b"apk-binary".to_vec());
     let mut config = mock.config("1.0.0");
     config.android = true;
+    config.target = PlatformTarget {
+        os: "android",
+        arch: "aarch64",
+    };
+    config.android_update_root = Some(temp.0.clone());
     let manager = UpdateManager::new(config);
     let info = manager.check_update().await;
-    assert!(!info.available);
-    assert!(info.error.unwrap().contains("安卓"));
-    assert_eq!(mock.github_hits.load(Ordering::SeqCst), 0);
-    assert_eq!(mock.gitee_hits.load(Ordering::SeqCst), 0);
+    assert!(info.available, "{info:?}");
+    assert_eq!(info.asset_name, "VoxLink-App-android-v9.0.0.apk");
+    assert!(info.expected_sha256.is_some());
+    assert!(mock.github_hits.load(Ordering::SeqCst) >= 1);
+    assert!(mock.gitee_hits.load(Ordering::SeqCst) >= 1);
+    manager.start_update_download().await.unwrap();
+    assert!(wait_for(|| async { manager.snapshot().await.phase == UpdatePhase::Ready }).await);
+    let snapshot = manager.snapshot().await;
+    let staged = snapshot.staged.unwrap();
+    assert_eq!(
+        staged,
+        temp.0.join("update").join("VoxLink-App-android-v9.0.0.apk")
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"apk-binary");
+    let applied = manager.apply_update().await.unwrap();
+    assert_eq!(applied["android"], json!(true));
+    assert_eq!(applied["apkPath"], json!(staged.to_string_lossy()));
+}
+
+#[tokio::test]
+async fn android_check_reads_checksum_manifest_asset() {
+    let mock = Mock::new(b"apk-binary".to_vec());
+    let mut config = mock.config("1.0.0");
+    config.android = true;
+    config.target = PlatformTarget {
+        os: "android",
+        arch: "aarch64",
+    };
+    config.github_api = format!("{}/github-nosha", mock.base_url);
+    config.gitee_api = format!("{}/gitee-nosha", mock.base_url);
+    let manager = UpdateManager::new(config);
+    let info = manager.check_update().await;
+    assert!(info.available, "{info:?}");
+    assert_eq!(info.asset_name, "VoxLink-App-android-v9.0.0.apk");
+    assert!(info.expected_sha256.is_some(), "{info:?}");
+    assert!(info.error.is_none(), "{info:?}");
+}
+
+#[tokio::test]
+async fn checksum_manifest_asset_is_used_for_desktop_too() {
+    let mock = Mock::new(b"new executable".to_vec());
+    let mut config = mock.config("1.0.0");
+    config.github_api = format!("{}/github-nosha", mock.base_url);
+    config.gitee_api = format!("{}/gitee-nosha", mock.base_url);
+    let manager = UpdateManager::new(config);
+    let info = manager.check_update().await;
+    assert!(info.available, "{info:?}");
+    assert_eq!(info.asset_name, "VoxLink-UI-windows-amd64.exe");
+    assert!(info.expected_sha256.is_some(), "{info:?}");
+}
+
+#[tokio::test]
+async fn failed_primary_source_falls_back_to_secondary_and_survives_slow_source() {
+    let mock = Mock::new(b"new executable".to_vec());
+    let mut config = mock.config("1.0.0");
+    config.github_api = format!("{}/missing", mock.base_url);
+    let manager = UpdateManager::new(config);
+    let info = manager.check_update().await;
+    assert!(info.available);
+    assert_eq!(info.source, "gitee");
+    assert!(info.download_url.ends_with("/download"));
+    assert!(info.fallback_download_url.is_none());
+}
+
+#[tokio::test]
+async fn slow_source_does_not_delay_fast_source_beyond_grace() {
+    let mock = Mock::new(b"new executable".to_vec());
+    let config = mock.config("1.0.0");
+    // GitHub 正常但要 40ms，Gitee 同步返回；两端宽限后应仍能拿到最新版本
+    let manager = UpdateManager::new(config);
+    let started = std::time::Instant::now();
+    let info = manager.check_update().await;
+    assert!(info.available);
+    assert!(info.source == "github" || info.source == "gitee");
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert!(mock.github_hits.load(Ordering::SeqCst) >= 1);
+    assert!(mock.gitee_hits.load(Ordering::SeqCst) >= 1);
 }
 
 #[tokio::test]
@@ -311,6 +426,44 @@ async fn download_verifies_sha_and_stages_without_restart() {
     assert!(script_text.contains(".new"));
     assert!(script_text.contains(".bak"));
     assert!(manager.start_update_download().await.is_ok());
+}
+
+#[tokio::test]
+async fn download_emits_progress_and_ready_events() {
+    let temp = Temp::new();
+    let mock = Mock::new(vec![7u8; 128 * 1024]);
+    let current = temp.0.join("app.exe");
+    fs::write(&current, b"old executable").unwrap();
+    let events: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let sink_events = events.clone();
+    let mut config = mock.config("1.0.0");
+    config.event_sink = Some(Arc::new(move |event, data| {
+        sink_events.lock().unwrap().push((event.to_owned(), data));
+    }));
+    let manager = UpdateManager::new(config).with_executable(current);
+    manager.check_update().await;
+    manager.start_update_download().await.unwrap();
+    assert!(wait_for(|| async { manager.snapshot().await.phase == UpdatePhase::Ready }).await);
+    let event_probe = events.clone();
+    assert!(
+        wait_for(|| {
+            let probe = event_probe.clone();
+            async move {
+                probe.lock().unwrap().iter().any(|(event, data)| {
+                    event == "update:ready" && data["version"] == json!("v9.0.0")
+                })
+            }
+        })
+        .await,
+        "ready event should be emitted once state reaches Ready"
+    );
+    let captured = events.lock().unwrap().clone();
+    assert!(captured.iter().any(|(event, data)| {
+        event == "update:progress" && data["progress"].as_u64() == Some(100)
+    }));
+    assert!(captured
+        .iter()
+        .any(|(event, data)| { event == "update:ready" && data["version"] == json!("v9.0.0") }));
 }
 
 #[tokio::test]
@@ -387,6 +540,37 @@ async fn apply_requires_explicit_ready_confirmation() {
         .await;
     assert_eq!(manager.apply_update().await.unwrap_err().0, "NOT_READY");
     assert!(!restarted.load(Ordering::SeqCst));
+}
+
+#[test]
+fn update_filename_is_sanitized_to_apk_name() {
+    assert_eq!(
+        sanitize_update_filename("VoxLink-App-android-v1.0.4.apk"),
+        "VoxLink-App-android-v1.0.4.apk"
+    );
+    assert_eq!(
+        sanitize_update_filename("../../etc/passwd"),
+        "VoxLink-update.apk"
+    );
+    assert_eq!(sanitize_update_filename("evil.sh"), "VoxLink-update.apk");
+}
+
+#[tokio::test]
+async fn download_switches_to_fallback_source_after_primary_failure() {
+    let temp = Temp::new();
+    let mock = Mock::new(b"new executable".to_vec());
+    let current = temp.0.join("app.exe");
+    fs::write(&current, b"old executable").unwrap();
+    let manager = UpdateManager::new(mock.config("1.0.0")).with_executable(current);
+    let mut info = manager.check_update().await;
+    assert!(info.available);
+    let good = info.download_url.clone();
+    info.download_url = format!("{}/missing-download", mock.base_url);
+    info.fallback_download_url = Some(good);
+    manager.state.lock().await.info = info;
+    manager.start_update_download().await.unwrap();
+    assert!(wait_for(|| async { manager.snapshot().await.phase == UpdatePhase::Ready }).await);
+    assert!(mock.uploads.load(Ordering::SeqCst) >= 1);
 }
 
 #[test]
@@ -485,7 +669,9 @@ fn missing_staged_update_preserves_current() {
 async fn both_sources_timeout_returns_error() {
     let mock = Mock::new(b"binary".to_vec());
     let mut config = mock.config("1.0.0");
-    config.total_timeout = Duration::from_millis(10);
+    config.github_api = format!("{}/github-slow", mock.base_url);
+    config.gitee_api = format!("{}/gitee-slow", mock.base_url);
+    config.total_timeout = Duration::from_millis(30);
     let manager = UpdateManager::new(config);
     assert!(manager.check_update().await.error.is_some());
 }

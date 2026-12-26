@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::modsync::entry::{jarr, jbool, jhashes, jnum64, jobj, jstr, modrinth_primary_file};
+use crate::modsync::entry::{jarr, jstr};
 
 pub const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 pub const MODRINTH_MIRROR_API: &str = "https://mod.mcimirror.top/modrinth/v2";
@@ -17,7 +17,6 @@ pub const MODRINTH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MODRINTH_CHUNK: usize = 64;
 /// 分块并发度：镜像/官方各自独立连接，4 路足以跑满带宽且不触发限流。
 pub const MODRINTH_CHUNK_CONCURRENCY: usize = 4;
-pub const MODRINTH_MAX_ATTEMPTS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModrinthPermanentError {
@@ -417,6 +416,7 @@ pub fn modrinth_is_server_only(project: Option<&Value>) -> bool {
         .any(|value| value.eq_ignore_ascii_case("server_only"))
 }
 
+#[cfg(test)]
 pub fn modrinth_distinct_project_ids(versions: &[Value]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -440,26 +440,7 @@ pub fn modrinth_escape(value: &str) -> String {
 }
 
 pub fn modrinth_mirror_download_url(raw_url: &str) -> String {
-    if let Some(path) = raw_url.strip_prefix("https://cdn.modrinth.com/") {
-        return format!("{MODRINTH_MIRROR_PREFIX}/{path}");
-    }
-    let Ok(url) = reqwest::Url::parse(raw_url) else {
-        return raw_url.to_owned();
-    };
-    let host = url.host_str().unwrap_or_default();
-    let mirror = host == "edge.forgecdn.net"
-        || host == "mediafilez.forgecdn.net"
-        || host == "media.forgecdn.net"
-        || host.ends_with("-service.overwolf.wtf");
-    if !mirror {
-        return raw_url.to_owned();
-    }
-    let mut out = format!("{MODRINTH_MIRROR_PREFIX}{}", url.path());
-    if let Some(query) = url.query() {
-        out.push('?');
-        out.push_str(query);
-    }
-    out
+    super::download::mirror_download_url(raw_url, None)
 }
 
 pub fn modrinth_ensure_safe_file_name(file_name: &str) -> Result<(), String> {
@@ -494,32 +475,9 @@ pub fn modsync_safe_file_name(file_name: &str, mods_dir: &std::path::Path) -> bo
         && target.file_name().and_then(|value| value.to_str()) == Some(file_name)
 }
 
-pub fn primary_file(version: &Value) -> Option<&Value> {
-    modrinth_primary_file(version)
-}
-
+#[cfg(test)]
 pub fn file_hashes(file: &Value) -> (String, String) {
-    jhashes(file)
-}
-
-pub fn file_size(file: &Value) -> i64 {
-    jnum64(file, "size")
-}
-
-pub fn file_name(file: &Value) -> String {
-    jstr(file, "filename")
-}
-
-pub fn file_url(file: &Value) -> String {
-    jstr(file, "url")
-}
-
-pub fn file_primary(file: &Value) -> bool {
-    jbool(file, "primary")
-}
-
-pub fn file_object(value: &Value) -> Option<&Value> {
-    jobj(value, "data")
+    crate::modsync::entry::jhashes(file)
 }
 
 pub(crate) fn encode(value: &str) -> String {

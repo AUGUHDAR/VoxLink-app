@@ -79,13 +79,6 @@ pub enum TransportError {
 }
 
 impl TransportError {
-    pub fn is_unavailable(&self) -> bool {
-        matches!(
-            self,
-            Self::Cancelled | Self::Unavailable | Self::FrameTooLarge | Self::WebSocket(_)
-        )
-    }
-
     pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled)
     }

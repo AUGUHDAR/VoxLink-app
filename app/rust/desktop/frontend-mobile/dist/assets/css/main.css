@@ -563,6 +563,23 @@ html[data-theme="dark"] .brand-logo {
 .form-hint-ok { color: var(--success); }
 .form-hint-neutral { color: var(--text-muted); }
 .form-hint-error { color: var(--danger-ink); }
+.port-suggest {
+  margin-top: var(--sp-2);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-alt, rgba(127, 127, 127, 0.08));
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.port-suggest.hidden { display: none; }
+.port-suggest strong { color: var(--text); }
+.port-suggest .btn { flex: none; }
 .form-error {
   background: var(--danger-weak);
   color: var(--danger);
@@ -580,7 +597,7 @@ html[data-theme="dark"] .brand-logo {
   margin-bottom: var(--sp-4);
 }
 
-/* 本地 MC 端口：输入 + 自动检测 + 检测结果浮层 */
+/* 本地游戏端口：输入 + 自动检测 + 检测结果浮层 */
 .port-row { position: relative; display: flex; gap: var(--sp-2); }
 .port-row .input { flex: 1; min-width: 0; }
 .port-select {
@@ -789,6 +806,7 @@ html[data-theme="dark"] .brand-logo {
   min-width: 0;
   flex: 1;
 }
+.room-card-bottom .btn { flex: none; }
 /* 大厅卡片上的内联密码输入小浮层 */
 .join-pop {
   display: flex;
@@ -802,12 +820,14 @@ html[data-theme="dark"] .brand-logo {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
+  white-space: nowrap;
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
 }
 .room-players-mini .ico { color: var(--text-faint); width: 14px; height: 14px; }
-.room-region { color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-region { flex: 1 1 auto; min-width: 0; color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 骨架屏 */
 .skel-card { padding: var(--sp-4) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); }
@@ -1317,6 +1337,42 @@ textarea.input { resize: vertical; min-height: 88px; line-height: 1.6; }
 .ticket-msg-retract:disabled { opacity: .5; cursor: default; text-decoration: none; }
 .ticket-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--sp-2); }
 .ticket-files .chip { display: inline-flex; align-items: center; gap: 6px; }
+.ticket-files .chip.ticket-chip {
+  max-width: 100%;
+  padding: 3px 4px 3px 12px;
+  gap: 4px;
+  border-radius: 12px;
+  min-height: 34px;
+}
+.ticket-chip-name {
+  min-width: 0;
+  line-height: 1.35;
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+.ticket-chip-rm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+.ticket-chip-rm:hover { background: var(--bg-hover); color: var(--danger-ink); }
+.ticket-chip-rm:active { background: var(--bg-hover); color: var(--danger-ink); transform: scale(0.94); }
+.ticket-chip-rm:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ============================================================
  * 浮层弹窗（实例编辑 / 更新提示共用）

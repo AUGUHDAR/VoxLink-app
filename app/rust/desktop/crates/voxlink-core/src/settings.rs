@@ -28,6 +28,9 @@ pub struct AppSettings {
     pub log_upload_enabled: Option<bool>,
     #[serde(default)]
     pub update_prompt_at: String,
+    /// 日志目录覆盖：空 = 默认（home/logs）。玩家可在设置里改，重启后生效。
+    #[serde(default)]
+    pub log_dir: String,
 }
 
 fn default_server_url() -> String {
@@ -54,6 +57,7 @@ impl Default for AppSettings {
             auto_update: Some(true),
             log_upload_enabled: Some(true),
             update_prompt_at: String::new(),
+            log_dir: String::new(),
         }
     }
 }
@@ -114,6 +118,9 @@ impl AppSettings {
         {
             self.update_prompt_at = value.trim().to_owned();
         }
+        if let Some(value) = patch.get("logDir").and_then(serde_json::Value::as_str) {
+            self.log_dir = value.trim().to_owned();
+        }
         self.server_url = crate::DEFAULT_SERVER_URL.to_owned();
         Ok(())
     }
@@ -132,6 +139,16 @@ impl AppSettings {
 
     pub fn log_upload_enabled(&self) -> bool {
         self.log_upload_enabled.unwrap_or(true)
+    }
+
+    /// 实际日志目录：设置了自定义目录就用它，否则 home/logs。
+    pub fn log_dir_path(&self) -> PathBuf {
+        let custom = self.log_dir.trim();
+        if custom.is_empty() {
+            home_dir().join("logs")
+        } else {
+            PathBuf::from(custom)
+        }
     }
 
     pub fn load(path: impl AsRef<Path>) -> Self {

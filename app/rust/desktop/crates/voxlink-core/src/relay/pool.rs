@@ -301,10 +301,6 @@ impl RelayPool {
         lock(&self.identity).clone()
     }
 
-    pub fn set_relay_enabled(&self, enabled: bool) {
-        self.relay_enabled.store(enabled, Ordering::Release);
-    }
-
     pub fn relay_enabled(&self) -> bool {
         self.relay_enabled.load(Ordering::Acquire)
     }

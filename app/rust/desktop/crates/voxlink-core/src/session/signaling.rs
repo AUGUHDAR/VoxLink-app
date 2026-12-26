@@ -195,10 +195,6 @@ impl SignalDispatcher {
         self.peers.write().unwrap().insert(peer.into());
     }
 
-    pub fn unregister_peer(&self, peer: &str) {
-        self.peers.write().unwrap().remove(peer);
-    }
-
     fn known_peer(&self, peer: &str) -> bool {
         if let Some(source) = self.peer_source.read().unwrap().as_ref() {
             return source(peer);

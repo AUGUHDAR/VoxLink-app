@@ -150,6 +150,7 @@ impl NdjsonSink {
     }
 
     /// 事件行：`{event, ts, ...字段}`，与 Go `ndjsonSink.Emit` 同形。
+    #[cfg(test)]
     pub fn emit(&self, event: &str, data: &Value) {
         if !self.live {
             return;
@@ -186,6 +187,7 @@ impl NdjsonSink {
     }
 }
 
+#[cfg(test)]
 fn chrono_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -231,6 +233,7 @@ pub fn is_ok_envelope(raw: &str) -> bool {
 }
 
 /// 一次性命令的退出码。
+#[cfg(test)]
 pub fn exit_code_for(raw: &str) -> i32 {
     if is_ok_envelope(raw) {
         EXIT_OK

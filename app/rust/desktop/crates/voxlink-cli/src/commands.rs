@@ -130,12 +130,11 @@ impl Param {
     }
 }
 
-/// 一条命令；`single` 非空表示流程层收裸字符串。
+/// 一条命令。
 #[derive(Debug, Clone)]
 pub struct Command {
     pub path: &'static str,
     pub summary: &'static str,
-    pub single: Option<&'static str>,
     pub params: &'static [Param],
     /// Go 侧已知缺陷说明；`None` 表示无差异。
     pub known_defect: Option<&'static str>,
@@ -265,245 +264,210 @@ pub static COMMANDS: &[Command] = &[
     Command {
         path: "room create",
         summary: "创建房间并开启会话",
-        single: None,
         params: ROOM_CREATE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "room join",
         summary: "加入房间并开启会话（默认先过必装模组门控）",
-        single: None,
         params: ROOM_JOIN_PARAMS,
         known_defect: None,
     },
     Command {
         path: "room leave",
         summary: "离开当前房间",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "room status",
         summary: "当前会话状态",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "room info",
         summary: "查询房间公开信息",
-        single: Some("code"),
         params: CODE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "room update",
         summary: "修改自己房间的信息",
-        single: None,
         params: ROOM_UPDATE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "room mods",
         summary: "查询房间模组清单",
-        single: Some("code"),
         params: CODE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "lobby list",
         summary: "列出大厅房间",
-        single: None,
         params: LOBBY_LIST_PARAMS,
         known_defect: None,
     },
     Command {
         path: "lobby categories",
         summary: "列出可用分类",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "settings get",
         summary: "读取设置",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "settings save",
         summary: "保存设置",
-        single: None,
         params: SETTINGS_SAVE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "relay status",
         summary: "中继服务是否可用",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "relay list",
         summary: "中继节点列表",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "net stun",
         summary: "服务端看到的本机公网地址",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "net ports",
         summary: "本机在监听的游戏端口",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "ticket list",
         summary: "本机工单列表",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "ticket poll",
         summary: "轮询未读与状态",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "ticket submit",
         summary: "提交工单",
-        single: None,
         params: TICKET_SUBMIT_PARAMS,
         known_defect: None,
     },
     Command {
         path: "ticket detail",
         summary: "工单详情",
-        single: Some("id"),
         params: ID_PARAMS,
         known_defect: None,
     },
     Command {
         path: "ticket reply",
         summary: "追问",
-        single: None,
         params: TICKET_REPLY_PARAMS,
         known_defect: None,
     },
     Command {
         path: "ticket retract",
         summary: "撤回自己最后一条追问",
-        single: None,
         params: TICKET_RETRACT_PARAMS,
         known_defect: None,
     },
     Command {
         path: "ticket viewed",
         summary: "标记已读",
-        single: Some("id"),
         params: ID_PARAMS,
         known_defect: None,
     },
     Command {
         path: "ticket delete",
         summary: "本地软删除工单",
-        single: Some("id"),
         params: ID_PARAMS,
         known_defect: None,
     },
     Command {
         path: "modsync gate",
         summary: "跑加入前的必装模组门控（只查不动）",
-        single: None,
         params: MODSYNC_GATE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "modsync download",
         summary: "门控后下载全部可自动安装条目，并等终局",
-        single: None,
         params: MODSYNC_DOWNLOAD_PARAMS,
         known_defect: None,
     },
     Command {
         path: "modsync state",
         summary: "下载是否在跑 + 上一轮终局快照",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "modsync wait",
         summary: "等当前下载终局（不重新发起）",
-        single: None,
         params: MODSYNC_WAIT_PARAMS,
         known_defect: None,
     },
     Command {
         path: "modsync cancel",
         summary: "取消进行中的下载",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "modsync bypass",
         summary: "记下本房跳过门控（等价 UI 的直接进入）",
-        single: Some("code"),
         params: CODE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "modsync clear",
         summary: "清除本房门控状态",
-        single: Some("code"),
         params: CODE_PARAMS,
         known_defect: None,
     },
     Command {
         path: "modsync skipped",
         summary: "记住这些版本冲突键已被放行",
-        single: None,
         params: MODSYNC_KEYS_PARAMS,
         known_defect: None,
     },
     Command {
         path: "modsync note",
         summary: "取直通提示一行（key+args，不渲染）",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "modsync host-status",
         summary: "房主侧清单服务状态",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "modsync rebuild",
         summary: "重建房主本地清单缓存",
-        single: None,
         params: &[],
         known_defect: None,
     },
     Command {
         path: "modsync settings",
         summary: "读模组同步设置（实例/mods 目录/开关）",
-        single: None,
         params: &[],
         known_defect: None,
     },
@@ -512,7 +476,6 @@ pub static COMMANDS: &[Command] = &[
         // Go 里这条永远走不到：lookupCommand 只比较前两词，于是 "save" 变成多余位置参数
         // → USAGE/2。保留同名入口，行为与 Go 一致，并在 describe 里标注。
         summary: "写模组同步设置",
-        single: None,
         params: MODSYNC_SETTINGS_SAVE_PARAMS,
         known_defect: Some(
             "Go 二段前缀匹配使本命令不可达（\"save\" 被判为多余位置参数）；Rust 保持同一行为",
@@ -521,13 +484,13 @@ pub static COMMANDS: &[Command] = &[
     Command {
         path: "ui serve",
         summary: "本机回环起移动端 Web UI（安卓壳/Termux 浏览器用）",
-        single: None,
         params: UI_SERVE_PARAMS,
         known_defect: None,
     },
 ];
 
 /// 按路径查命令。
+#[cfg(test)]
 pub fn find(path: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.path == path)
 }
@@ -1005,14 +968,6 @@ mod tests {
                     }
                     _ => {}
                 }
-            }
-            if let Some(field) = command.single {
-                assert!(
-                    command.params.iter().any(|param| param.field == field),
-                    "{} 的 single 字段 {} 没有对应参数",
-                    command.path,
-                    field
-                );
             }
         }
     }

@@ -14,7 +14,7 @@ import java.nio.charset.StandardCharsets
 /**
  * 悬浮窗用的极简 API 客户端：与主界面共用同一套本机后端（127.0.0.1 + EngineHolder token），
  * 信封格式与桌面绑定面一致（{ok,data} / {ok:false,error,message}）。
- * 刻意不引第三方库：只需 GET/POST 两个 JSON 请求。
+ * 刻意不引第三方库：只需一个 POST JSON 请求。
  */
 internal object OverlayApi {
     private val MAIN = Handler(Looper.getMainLooper())
@@ -27,10 +27,6 @@ internal object OverlayApi {
     /** env 为 data 字段（已解包）；失败/未就绪传 null */
     fun interface Callback {
         fun onResult(env: JSONObject?)
-    }
-
-    fun get(ctx: Context, method: String, body: String?, cb: Callback?) {
-        call(ctx, method, body, cb)
     }
 
     /**

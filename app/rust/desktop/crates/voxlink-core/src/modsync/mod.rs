@@ -20,6 +20,8 @@ mod entry_tests;
 #[cfg(test)]
 mod hasher_tests;
 #[cfg(test)]
+mod jarmeta_tests;
+#[cfg(test)]
 mod segmented_tests;
 #[cfg(test)]
 mod test_support;
@@ -76,6 +78,6 @@ pub use resolver::{
 pub use turn_mods::{
     download_url_if_cached, find_local_jar_by_sha1, mark_node_dead, pick_base_url,
     probe as turn_mods_probe, serve_fetch_request, upload as turn_mods_upload,
-    upload_unknown_mods as turn_upload_unknown_mods, valid_room_code as turn_valid_room_code,
-    worth_uploading as turn_worth_uploading, MAX_FILE_BYTES as TURN_MODS_MAX_FILE_BYTES,
+    valid_room_code as turn_valid_room_code, worth_uploading as turn_worth_uploading,
+    MAX_FILE_BYTES as TURN_MODS_MAX_FILE_BYTES,
 };

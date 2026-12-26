@@ -252,14 +252,7 @@
   // 编辑中的实例下标（-1 = 新增）。同一时刻只编辑一个：一张表单管"新建"和"改某个"，
   // 不会出现"改了三处到底存没存"的模糊状态。
   var editIdx = -1;
-
-  function loaderOptions(current) {
-    var html = "";
-    LOADERS.forEach(function (l) {
-      html += '<option value="' + l + '"' + (l === current ? " selected" : "") + ">" + l + "</option>";
-    });
-    return html;
-  }
+  var inferSeq = 0;
 
   function instanceNames(excludeIdx) {
     return ((msView && msView.instances) || [])
@@ -325,8 +318,10 @@
   // 目录确定后自动识别加载器与 MC 版本；玩家手改过的字段不覆盖
   function inferFromDir() {
     var dir = (els.msDir.value || "").trim();
+    var seq = ++inferSeq;
     if (!dir) return;
     VL.api("InferInstanceFromDir", JSON.stringify({ modsDir: dir })).then(function (res) {
+      if (seq !== inferSeq || (els.msDir.value || "").trim() !== dir) return;
       res = res || {};
       // 后端可能把玩家拖进来的 .minecraft 根目录下沉到 mods，回写真实路径
       if (res.modsDir && res.modsDir !== dir) els.msDir.value = res.modsDir;
@@ -413,6 +408,7 @@
   }
 
   function openEditor(idx) {
+    inferSeq++;
     if (!els.msModal && !els.msForm) return;
     var list = (msView && msView.instances) || [];
     var it = idx >= 0 ? list[idx] : null;
@@ -451,6 +447,7 @@
   }
 
   function closeEditor() {
+    inferSeq++;
     if (els.msModal) els.msModal.classList.add("hidden");
     if (els.msForm) els.msForm.classList.add("hidden");
     editIdx = -1;
@@ -612,6 +609,104 @@
     if (els.msBrowse) els.msBrowse.setAttribute("data-browse-dir", "1");
   }
 
+  /* ---------------- 日志：路径 / 打开 / 清理 / 改位置 ---------------- */
+  // 以前设置页只有一个"日志上传"开关：玩家既看不到日志在哪，也打不开、清不掉。
+  // 现在路径、占用、打开目录、清理、改目录、恢复默认都给出来。
+  var logArmed = false;
+
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  function buildLogCard() {
+    var page = VL.$("#page-settings");
+    if (!page || VL.$("#set-log-card")) return;
+    var card = document.createElement("div");
+    card.className = "card form-card";
+    card.id = "set-log-card";
+    card.innerHTML =
+      '<div class="card-head">' +
+      '<span class="ico ico-accent" data-ico="log"></span>' +
+      '<span class="card-title">' + VL.esc(VL.t("voxlink.app.settings.log_title", "日志")) + "</span>" +
+      '<span class="card-count" id="set-log-size">…</span>' +
+      "</div>" +
+      '<p class="form-hint">' + VL.esc(VL.t("voxlink.app.settings.log_hint",
+        "出问题时把这里的文件发出来就能定位。目录可以改，改完重启生效。")) + "</p>" +
+      '<div class="field"><div class="field-label">' + VL.esc(VL.t("voxlink.app.settings.log_path", "存放位置")) + "</div>" +
+      '<div class="field-sub" id="set-log-path" style="word-break:break-all">…</div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="set-log-open">' +
+      VL.esc(VL.t("voxlink.app.settings.log_open", "打开目录")) + "</button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" id="set-log-clear">' +
+      VL.esc(VL.t("voxlink.app.settings.log_clear", "清理日志")) + "</button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" id="set-log-move">' +
+      VL.esc(VL.t("voxlink.app.settings.log_move", "更改目录")) + "</button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" id="set-log-default">' +
+      VL.esc(VL.t("voxlink.app.settings.log_default", "恢复默认")) + "</button>" +
+      "</div>";
+    page.appendChild(card);
+    VL.hydrateIcons(card);
+
+    VL.$("#set-log-open").addEventListener("click", function () {
+      VL.api("OpenLogDir").then(function () { }, function (e) { VL.toast(VL.errText(e), "error"); });
+    });
+
+    VL.$("#set-log-clear").addEventListener("click", function () {
+      var btn = VL.$("#set-log-clear");
+      if (!logArmed) {
+        logArmed = true;
+        btn.textContent = VL.t("voxlink.app.settings.log_clear_confirm", "真删？再点一次");
+        setTimeout(function () {
+          logArmed = false;
+          btn.textContent = VL.t("voxlink.app.settings.log_clear", "清理日志");
+        }, 5000);
+        return;
+      }
+      logArmed = false;
+      btn.textContent = VL.t("voxlink.app.settings.log_clear", "清理日志");
+      VL.api("ClearLogs").then(function (res) {
+        res = res || {};
+        VL.toast(VL.t("voxlink.app.settings.log_cleared", "已清理 %s 个文件，释放 %s",
+          res.removed || 0, fmtBytes(res.freedBytes)), "success");
+        loadLogInfo();
+      }, function (e) { VL.toast(VL.errText(e), "error"); });
+    });
+
+    VL.$("#set-log-move").addEventListener("click", function () {
+      VL.api("SelectDirectory").then(function (res) {
+        var path = (res && res.path) || "";
+        if (!path) return;
+        return VL.api("SetLogDir", path).then(function () {
+          VL.toast(VL.t("voxlink.app.settings.log_moved", "日志目录已改，重启应用后生效"), "success");
+          loadLogInfo();
+        });
+      }).catch(function (e) { VL.toast(VL.errText(e), "error"); });
+    });
+
+    VL.$("#set-log-default").addEventListener("click", function () {
+      VL.api("SetLogDir", "").then(function () {
+        VL.toast(VL.t("voxlink.app.settings.log_default_done", "已恢复默认日志目录，重启后生效"), "success");
+        loadLogInfo();
+      }, function (e) { VL.toast(VL.errText(e), "error"); });
+    });
+  }
+
+  function loadLogInfo() {
+    if (!VL.$("#set-log-card")) return;
+    VL.api("LogInfo").then(function (info) {
+      info = info || {};
+      var pathEl = VL.$("#set-log-path");
+      if (pathEl) pathEl.textContent = info.dir || "-";
+      var sizeEl = VL.$("#set-log-size");
+      if (sizeEl) {
+        sizeEl.textContent = (info.files || []).length + " 个文件 · " + fmtBytes(info.sizeBytes);
+      }
+    }, function () { /* 后端不可用就不显示，不打扰 */ });
+  }
+
   VL.initSettings = function () {
     cacheEls();
     els.save.addEventListener("click", save);
@@ -623,6 +718,8 @@
       els.checkUpdate.addEventListener("click", function () { checkUpdate(); });
     }
     bindInstances();
+    buildLogCard();
+    loadLogInfo();
     renderLanguageOptions();
     load().then(loadModSync);
     // 实例清单里的每一条文案都是 JS 拼出来的，换语言时得重画一遍（设置页里只有这一处）

@@ -2,7 +2,6 @@
 //! 拉节点列表 → 应用层 UDP PING 测延迟 → 选最低 → allocate → BIND（3 轮×5 发 +
 //! TCP 兜底）→ 会话保活 15s；rudp 帧经 TurnPathCodec 包进 TURN DATA。
 
-use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -26,7 +25,6 @@ pub const TURN_TYPE_BIND: u8 = 3;
 pub const TURN_TYPE_BIND_RESULT: u8 = 4;
 pub const TURN_TYPE_DATA: u8 = 5;
 pub const TURN_TYPE_KEEPALIVE: u8 = 6;
-pub const TURN_TYPE_KEEPALIVE_ACK: u8 = 7;
 pub const TURN_TYPE_UNBIND: u8 = 8;
 
 pub const TURN_ROLE_HOST: u8 = 1;
@@ -157,13 +155,6 @@ pub fn turn_cached_probe_results(base: &str) -> Option<Vec<TurnProbeResult>> {
         .at
         .is_some_and(|at| at.elapsed() < TURN_PREWARM_REFRESH);
     (fresh && !cache.results.is_empty()).then(|| cache.results.clone())
-}
-
-pub fn turn_reset_probe_cache() {
-    let mut cache = PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    cache.base.clear();
-    cache.results.clear();
-    cache.at = None;
 }
 
 /// UDP 全阻时优先 TCP 承载节点。
@@ -312,14 +303,6 @@ async fn turn_fetch_node_list_mode(
         return Ok(cache.nodes.clone());
     }
     Err(last_err.unwrap_or_else(|| "无可用 TURN 节点".to_owned()))
-}
-
-/// 清空节点缓存（仅供用例隔离）。
-pub fn turn_reset_node_cache() {
-    let mut cache = NODE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    cache.nodes.clear();
-    cache.base.clear();
-    cache.at = None;
 }
 
 // ---- 并行探测 ----
@@ -606,10 +589,6 @@ impl TurnSession {
     /// 当前数据面 socket（TCP 兜底激活后为 shim 回环口）。
     pub fn socket(&self) -> Option<Arc<UdpSocket>> {
         self.lock().sock.clone()
-    }
-
-    pub fn is_bound(&self) -> bool {
-        self.lock().bound
     }
 
     /// 会话保活（节点 90s 无包踢角色）。
@@ -992,9 +971,6 @@ pub async fn std_turn_fetch_cred(
         }
     }
 }
-
-/// 供信令发送用的数据表（保持 Go map 语义：键序无关）。
-pub type SignalData = BTreeMap<&'static str, serde_json::Value>;
 
 #[cfg(test)]
 mod tests {

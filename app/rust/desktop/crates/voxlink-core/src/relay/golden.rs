@@ -14,8 +14,6 @@ pub enum GoldenPhase {
 pub const GOLDEN_STRONG_UNTIL_MS: i64 = 180_000;
 /// 总窗口结束点（6 分钟）。
 pub const GOLDEN_STOP_AT_MS: i64 = 360_000;
-/// 玩家中继阶段的探测节流。
-pub const GOLDEN_PLAYER_RELAY_PROBE_MS: i64 = 30_000;
 
 /// 按已过时长判定阶段。
 pub fn phase(elapsed_ms: i64) -> GoldenPhase {

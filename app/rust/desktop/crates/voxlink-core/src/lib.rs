@@ -1,5 +1,3 @@
-// 逐模块迁移期：Go 的导出能力先全量保留，接线完成后再收窄
-#![allow(dead_code)]
 // 逐字迁移 Go 的签名/结构，不为凑 lint 改形状
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
@@ -42,7 +40,7 @@ pub mod transport;
 pub mod ui_server;
 pub mod update;
 
-pub const APP_VERSION: &str = "1.0.3";
+pub const APP_VERSION: &str = "1.0.4";
 pub const CLIENT_PROTOCOL_VERSION: u32 = 7;
 pub const DEFAULT_SERVER_URL: &str = "https://link.voxdev.top";
 

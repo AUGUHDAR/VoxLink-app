@@ -44,8 +44,6 @@ pub const RELAY_PUNCH_TIMEOUT_MS: u64 = 15_000;
 pub const RELAY_SETUP_TIMEOUT_MS: u64 = 15_000;
 /// TCP 打洞邀约看门狗。
 pub const TCP_PUNCH_WATCHDOG_MS: u64 = 35_000;
-/// host 桥拨本地 MC 的窗口。
-pub const BRIDGE_DIAL_WINDOW_MS: u64 = 10_000;
 /// host 桥拨本地 MC 的单次超时。
 pub const BRIDGE_DIAL_TIMEOUT_MS: u64 = 2_000;
 

@@ -1,8 +1,5 @@
 //! VoxLink CLI 入口：一条命令一行 JSON。
 
-// 迁移期保留 Go 对应能力，接线收窄前允许未调用
-#![allow(dead_code)]
-
 mod commands;
 mod exec;
 mod modsync;

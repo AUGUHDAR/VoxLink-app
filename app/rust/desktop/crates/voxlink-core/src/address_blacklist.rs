@@ -156,13 +156,6 @@ pub fn address_blacklist() -> &'static AddressBlacklist {
     BLACKLIST.get_or_init(|| AddressBlacklist::with_clock(Box::new(crate::relay::system_now_ms)))
 }
 
-/// 设置告警日志出口（等价 Go 的 `stunLogFn`）。
-pub fn set_blacklist_log(log: impl Fn(&str, &str) + Send + Sync + 'static) {
-    *warn_log_slot()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(log));
-}
-
 fn warn_log(level: &str, msg: &str) {
     let slot = warn_log_slot()
         .lock()

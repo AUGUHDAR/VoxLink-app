@@ -1,7 +1,5 @@
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
 pub fn flatten_json(raw: &[u8]) -> Option<BTreeMap<String, String>> {
     let nested: Value = serde_json::from_slice(raw).ok()?;
@@ -95,27 +93,6 @@ impl LanguageStore {
         pack!("zh_cn");
         pack!("zh_hk");
         pack!("zh_tw");
-        store
-    }
-
-    pub fn load_directory(directory: impl AsRef<Path>) -> Self {
-        let mut store = Self::default();
-        let Ok(entries) = fs::read_dir(directory) else {
-            return store;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some("json")
-            {
-                continue;
-            }
-            let Some(code) = path.file_stem().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            if let Ok(raw) = fs::read(&path) {
-                store.register(code, &raw);
-            }
-        }
         store
     }
 

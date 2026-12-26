@@ -1,7 +1,6 @@
 //! 跨房全局大厅候选池（relay_global.go 移植）。
 //! 候选者与请求方之间新建专用 mux 腿，绝不复用既有连接。
 
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -12,13 +11,11 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use crate::punch::{nat_class_from_room_type, MappedAddr, NatClass};
-use crate::relay::candidates::{
-    CandidateMachine, DispatchSink, HostPeer, RelayTarget, RELAY_NO_CANDIDATES_KEY,
-};
+use crate::relay::candidates::{CandidateMachine, HostPeer, RelayTarget, RELAY_NO_CANDIDATES_KEY};
 use crate::relay::lock;
 use crate::relay::relay_core::{
     allocate_relay_mux_chan, has_capability, int_field, parse_socket, str_field, PunchRequest,
-    Puncher, RelayBridge, RelayLeg, RelayResult, RelaySession, Signaling, StreamFactory, Transport,
+    Puncher, RelayBridge, RelayLeg, RelaySession, Signaling, StreamFactory, Transport,
     RELAY_MUX_CAPABILITY,
 };
 
@@ -751,12 +748,6 @@ impl GlobalRelayDispatcher {
     }
 }
 
-/// 房内池空后的全局派发入口（供 DispatchSink 实现直连）。
-#[async_trait]
-pub trait GlobalDispatchSinkExt {
-    async fn dispatch_global_with(&self, target: &RelayTarget, candidates: Vec<GlobalCandidate>);
-}
-
 /// 房内候选到全局候选的落点适配：把 HostPeer 列表转成派发步骤（保守空实现见用例）。
 pub fn host_peers_to_candidates(peers: &[HostPeer]) -> Vec<GlobalCandidate> {
     peers
@@ -785,15 +776,6 @@ pub fn candidate_has_mux(candidate: &GlobalCandidate) -> bool {
     )
 }
 
-/// 派发回调的默认落点：交给集成方的 DispatchSink 转全局。
-pub async fn dispatch_global_via_sink(
-    sink: &dyn DispatchSink,
-    target: &RelayTarget,
-) -> RelayResult<()> {
-    sink.dispatch_global(target).await;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -801,6 +783,7 @@ mod tests {
     use crate::relay::relay_core::{
         AsyncReadWrite, Epoch, PunchedTransport, RelayError, RelayResult, Signal, TransportKey,
     };
+    use async_trait::async_trait;
     use std::sync::Mutex as StdMutex;
 
     #[derive(Default)]

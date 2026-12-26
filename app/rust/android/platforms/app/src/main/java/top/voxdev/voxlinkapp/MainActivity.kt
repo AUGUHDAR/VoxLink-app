@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -18,7 +19,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -29,9 +29,21 @@ class MainActivity : Activity() {
     private var filePick: ValueCallback<Array<Uri>>? = null
     private var pollCount = 0
     private var overlayOn = false
+    private var pendingInstall: java.io.File? = null
+
+    private fun overlayPrefs() = getSharedPreferences(OVERLAY_PREFS, MODE_PRIVATE)
+
+    private fun persistOverlay(on: Boolean) {
+        overlayOn = on
+        overlayPrefs().edit()
+            .putBoolean(KEY_OVERLAY_ENABLED, on)
+            .putBoolean(KEY_OVERLAY_PENDING, false)
+            .apply()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        overlayOn = overlayPrefs().getBoolean(KEY_OVERLAY_ENABLED, false)
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
@@ -207,21 +219,22 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun overlayRunning(): Boolean = overlayOn && OverlayService.canOverlay(this@MainActivity)
 
-        /** 开悬浮窗：没权限先跳授权页；应用在前台时只记下意愿，切出游戏才真正浮出 */
+        /** 开悬浮窗：没权限先跳授权页；授权返回后自动生效；应用在前台时只记下意愿，切出游戏才真正浮出 */
         @JavascriptInterface
         fun overlayEnable() {
             if (!OverlayService.canOverlay(this@MainActivity)) {
+                overlayPrefs().edit().putBoolean(KEY_OVERLAY_PENDING, true).apply()
                 OverlayService.requestOverlay(this@MainActivity)
                 runOnUiThread {
                     Toast.makeText(
                         this@MainActivity,
-                        "授权后回到这里再点一次「开启」",
+                        "授权后返回即可自动开启悬浮窗",
                         Toast.LENGTH_LONG
                     ).show()
                 }
                 return
             }
-            overlayOn = true
+            persistOverlay(true)
             // 前台状态下只把服务拉起来停在"降帘"态：不 attach，避免浮窗盖住自己的界面。
             // 真正的浮出发生在 onPause（切到 MC）那一刻。
             try {
@@ -242,7 +255,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun overlayDisable() {
-            overlayOn = false
+            persistOverlay(false)
             startService(
                 Intent(this@MainActivity, OverlayService::class.java)
                     .setAction(OverlayService.ACTION_HIDE)
@@ -253,6 +266,56 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun overlayRequestPermission() {
             OverlayService.requestOverlay(this@MainActivity)
+        }
+
+        /** 安装已下载并校验通过的 APK（路径来自 Rust update:ready / ApplyUpdate） */
+        @JavascriptInterface
+        fun installUpdate(apkPath: String) {
+            runOnUiThread { this@MainActivity.installApk(apkPath) }
+        }
+    }
+
+    private fun installApk(apkPath: String) {
+        val updateDir = java.io.File(filesDir, "update").canonicalFile
+        val file = if (apkPath.isNotBlank()) {
+            java.io.File(updateDir, java.io.File(apkPath).name)
+        } else {
+            updateDir.listFiles()
+                ?.filter { it.isFile && it.name.lowercase().endsWith(".apk") }
+                ?.maxByOrNull { it.lastModified() }
+        }
+        if (file == null || !file.isFile) {
+            Toast.makeText(this, "更新包不存在，请重新下载", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstall = file
+            Toast.makeText(this, "请允许 VoxLink 安装未知来源应用后返回", Toast.LENGTH_LONG).show()
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+                startActivity(
+                    Intent(Settings.ACTION_SECURITY_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return
+        }
+        try {
+            val uri = UpdateFileProvider.uriFor(file.name)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法打开系统安装器：${e.message ?: "未知错误"}", Toast.LENGTH_LONG)
+                .show()
         }
     }
 
@@ -277,6 +340,15 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val prefs = overlayPrefs()
+        if (prefs.getBoolean(KEY_OVERLAY_PENDING, false) && OverlayService.canOverlay(this)) {
+            persistOverlay(true)
+        }
+        val pendingApk = pendingInstall
+        if (pendingApk != null && packageManager.canRequestPackageInstalls()) {
+            pendingInstall = null
+            installApk(pendingApk.absolutePath)
+        }
         if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
             storageGateButton?.text = "已授权，继续"
             storageGateButton?.setOnClickListener { setContentView(web) }
@@ -293,6 +365,18 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 // 极端 ROM 限制后台起服务：悬浮窗留着也不影响主界面操作
             }
+        }
+        // WebView 后台可能被冻结/漏收 WS 事件：回到前台强制重连并拉一次会话/连接快照，
+        // 与悬浮窗里刚做的建房/加房/离房/改名对齐。
+        try {
+            web.evaluateJavascript(
+                "(function(){try{" +
+                    "window.dispatchEvent(new Event('focus'));" +
+                    "if(window.VL&&window.VL.syncSessionFromBackend)window.VL.syncSessionFromBackend();" +
+                    "}catch(e){}})()",
+                null
+            )
+        } catch (_: Throwable) {
         }
     }
 
@@ -324,5 +408,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_FILE = 41
         private const val REQ_NOTIF = 42
+        const val OVERLAY_PREFS = "voxlink_prefs"
+        const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        const val KEY_OVERLAY_PENDING = "overlay_pending"
     }
 }

@@ -98,6 +98,30 @@ async fn dispatch(app: &tauri::AppHandle, method: &str, args: Vec<Value>) -> Env
         "SendRoomUpdate" => send_room_update(app, supplied).await,
         "GetRoomMods" => get_room_mods(app, &supplied).await,
         "DetectMcPorts" => detect_mc_ports().await,
+        "DetectGamePort" => {
+            let port = supplied
+                .as_u64()
+                .or_else(|| {
+                    supplied
+                        .as_str()
+                        .and_then(|text| text.trim().parse::<u64>().ok())
+                })
+                .or_else(|| {
+                    supplied.get("port").and_then(|value| {
+                        value.as_u64().or_else(|| {
+                            value
+                                .as_str()
+                                .and_then(|text| text.trim().parse::<u64>().ok())
+                        })
+                    })
+                })
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port > 0);
+            match port {
+                Some(port) => Envelope::ok(voxlink_core::platform::detect_game_port(port).await),
+                None => Envelope::error(ErrorCode::InvalidParams, "端口号无效（应为 1-65535）"),
+            }
+        }
         "TicketList" => {
             voxlink_core::ticket::list(app.state::<BusinessState>().tickets_path()).await
         }
@@ -280,6 +304,23 @@ async fn dispatch(app: &tauri::AppHandle, method: &str, args: Vec<Value>) -> Env
             }
         },
         "ResolveFileDropTarget" => resolve_drop_target(app, supplied),
+        "LogInfo" => log_info(app),
+        "OpenLogDir" => open_log_dir(app),
+        "ClearLogs" => clear_logs(app),
+        "SetLogDir" => {
+            let dir = supplied
+                .as_str()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            match app.state::<BackendState>().set_log_dir(&dir) {
+                Ok(resolved) => Envelope::ok(json!({
+                    "dir": resolved.to_string_lossy(),
+                    "restartRequired": true
+                })),
+                Err(error) => Envelope::error(ErrorCode::Internal, error.to_string()),
+            }
+        }
         "SelectModsDir" => select_directory(app, "选择 mods 目录").await,
         "SelectDirectory" => select_directory(app, "选择目录").await,
         "TicketPickFiles" => select_files(app, "选择工单附件", usize::MAX).await,
@@ -583,6 +624,66 @@ async fn select_files(app: &tauri::AppHandle, title: &str, max_files: usize) -> 
     Envelope::ok(json!({"files": paths}))
 }
 
+/// 日志目录信息：路径、磁盘占用、文件是否可打开。
+fn log_info(app: &tauri::AppHandle) -> Envelope {
+    let state = app.state::<BackendState>();
+    let dir = state.log_dir();
+    let mut bytes: u64 = 0;
+    let mut files: Vec<Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let meta = entry.metadata().ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            bytes += size;
+            files.push(json!({
+                "name": entry.file_name().to_string_lossy(),
+                "size": size
+            }));
+        }
+    }
+    Envelope::ok(json!({
+        "dir": dir.to_string_lossy(),
+        "exists": dir.exists(),
+        "sizeBytes": bytes,
+        "files": files,
+        "uploadEnabled": state.settings()["logUploadEnabled"],
+        "custom": state.settings()["logDir"].as_str().map(|v| !v.trim().is_empty()).unwrap_or(false)
+    }))
+}
+
+/// 打开日志目录（不存在就先建出来，避免"点了没反应"）。
+fn open_log_dir(app: &tauri::AppHandle) -> Envelope {
+    let dir = app.state::<BackendState>().log_dir();
+    if !dir.exists() {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    match app.opener().open_path(dir.to_string_lossy(), None::<&str>) {
+        Ok(()) => Envelope::ok(json!({ "opened": true })),
+        Err(error) => Envelope::error(ErrorCode::Internal, error.to_string()),
+    }
+}
+
+/// 清空日志目录里的文件（只删文件，不动子目录以外的任何东西）。
+fn clear_logs(app: &tauri::AppHandle) -> Envelope {
+    let dir = app.state::<BackendState>().log_dir();
+    let mut removed = 0u32;
+    let mut freed: u64 = 0;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+                freed += size;
+            }
+        }
+    }
+    Envelope::ok(json!({ "removed": removed, "freedBytes": freed }))
+}
+
 fn open_browser(app: &tauri::AppHandle, url: &Value) -> Envelope {
     let Some(url) = url.as_str().map(str::trim).filter(|url| !url.is_empty()) else {
         return invalid_args("OpenInBrowser 需要非空 URL 字符串");
@@ -784,8 +885,31 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let event_app = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 event_app.state::<BusinessState>().start_event_bridges();
+                // 桌面端此前不落盘：logs/latest.log 只有 CLI 写，出问题时无本机日志可查，
+                // 日志上传也读不到文件。这里跟 CLI 同口径把 net:log 写进 LogFiles。
+                let files = std::sync::Arc::new(voxlink_core::logfile::LogFiles::new(
+                    event_app.state::<BackendState>().log_dir(),
+                    true,
+                ));
+                {
+                    // 桥内日志直接进文件：连接建立/结束、ping 本地应答、载具关闭都在这里，
+                    // 一条都不能只躺在 tracing 里。
+                    let files = std::sync::Arc::clone(&files);
+                    voxlink_core::net::bridge::set_bridge_file_log(Some(std::sync::Arc::new(
+                        move |level: &str, message: &str| files.write(level, message),
+                    )));
+                }
                 let mut events = event_app.state::<BusinessState>().events.subscribe();
                 while let Ok(event) = events.recv().await {
+                    if event.event == "net:log" {
+                        let level = event
+                            .data
+                            .get("level")
+                            .and_then(Value::as_str)
+                            .unwrap_or("info");
+                        let message = event.data.get("msg").and_then(Value::as_str).unwrap_or("");
+                        files.write(level, message);
+                    }
                     let _ = event_app.emit(&event.event, event.data);
                 }
             });
@@ -826,4 +950,106 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let serial = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "voxlink-commands-{tag}-{}-{serial}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn request_json_keeps_strings_and_serializes_objects() {
+        assert_eq!(
+            request_json(&json!("{\"code\":\"ABC234\"}")),
+            "{\"code\":\"ABC234\"}"
+        );
+        let packed = request_json(&json!({"code": "ABC234", "page": 1}));
+        let parsed: Value = serde_json::from_str(&packed).unwrap();
+        assert_eq!(parsed["code"], json!("ABC234"));
+        assert_eq!(parsed["page"], json!(1));
+    }
+
+    #[test]
+    fn parse_json_argument_honors_string_and_object_inputs() {
+        assert_eq!(
+            parse_json_argument(&json!("{\"code\":\"ABC234\"}")),
+            Some(json!({"code": "ABC234"}))
+        );
+        assert_eq!(
+            parse_json_argument(&json!({"code": "ABC234"})),
+            Some(json!({"code": "ABC234"}))
+        );
+        assert_eq!(parse_json_argument(&json!("not json")), None);
+    }
+
+    #[test]
+    fn modsync_room_code_trims_plain_and_object_arguments() {
+        assert_eq!(
+            modsync_room_code(&json!("  abc234 ")),
+            Some("abc234".to_owned())
+        );
+        assert_eq!(
+            modsync_room_code(&json!({"code": " hlxyz12 "})),
+            Some("hlxyz12".to_owned())
+        );
+        assert_eq!(modsync_room_code(&json!({"other": "x"})), None);
+        assert_eq!(modsync_room_code(&json!(12)), None);
+    }
+
+    #[test]
+    fn normalize_path_removes_dot_and_parent_segments() {
+        let path = Path::new("root")
+            .join("sub")
+            .join("..")
+            .join(".")
+            .join("leaf");
+        assert_eq!(normalize_path(&path), Path::new("root").join("leaf"));
+    }
+
+    #[test]
+    fn path_under_roots_accepts_children_and_rejects_escape() {
+        let base = temp_dir("roots");
+        let root = base.join("allowed");
+        let child = root.join("nested");
+        let sibling = base.join("outside");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let roots = vec![root.canonicalize().unwrap()];
+        assert!(path_under_roots(&child, &roots));
+        assert!(path_under_roots(&root, &roots));
+        assert!(!path_under_roots(&sibling, &roots));
+        let escape = root.join("..").join("outside");
+        assert!(!path_under_roots(&escape, &roots));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn fs_list_empty_request_returns_roots_without_entries() {
+        let envelope = resolve_fs_list(&json!({"path": "   "}));
+        match envelope {
+            Envelope::Ok { data, .. } => {
+                assert_eq!(data["path"], json!(""));
+                assert_eq!(data["parent"], json!(""));
+                assert_eq!(data["entries"], json!([]));
+                assert!(data["roots"]
+                    .as_array()
+                    .map(|roots| !roots.is_empty())
+                    .unwrap_or(false));
+            }
+            other => panic!("expected ok envelope, got {other:?}"),
+        }
+    }
 }

@@ -118,6 +118,8 @@ pub struct GuestPunchState {
     pub tcp_listener: Option<Arc<tokio::net::TcpListener>>,
     /// TCP 打洞得到的远端连接，被所有 MC 接入共享。
     pub tcp_conn: Option<Arc<tokio::net::TcpStream>>,
+    /// 直连 TCP 本地监听的停止信号：退房/拆桥时置位，让 accept 任务连同监听一起退出。
+    pub tcp_bridge_stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 /// 房客侧全部状态（Go connEngine guest 字段组）。

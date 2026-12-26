@@ -1,7 +1,7 @@
 /* ============================================================
  * VoxLink Desktop — create.js
  * 创建房间表单 → CreateRoom → 进入房间页
- * 表单：房间名 / 密码 / 分类（含自定义）/ 启动器 + 版本 / 本地 MC 端口（MC 进程检测）
+ * 表单：房间名 / 密码 / 分类（含自定义）/ 启动器 + 版本 / 本地游戏端口（进程 + 协议探测）
  * 应用端不管理人数，人数交给 MC 自己决定。
  * ============================================================ */
 "use strict";
@@ -9,7 +9,13 @@
 (function (VL) {
   var CUSTOM = "__custom__"; // 分类下拉中"自定义"选项的值
   var els = {};
-  var detectedPorts = [];   // [{port, pid}]  本机检测到的 MC 端口
+  var detectedPorts = [];   // [{port, pid}]  本机检测到的游戏端口
+  var detectSeq = 0;
+  var portEdited = false;
+  var creating = false;
+  var portProbe = null;     // DetectGamePort 结果
+  var probeSeq = 0;
+  var probeTimer = null;
 
   function cacheEls() {
     els.name = VL.$("#create-name");
@@ -23,6 +29,7 @@
     els.portSelect = VL.$("#create-port-select");
     els.portDetect = VL.$("#create-port-detect");
     els.portHint = VL.$("#create-port-hint");
+    els.portSuggest = VL.$("#create-port-suggest");
     els.portError = VL.$("#create-port-error");
     els.portRow = VL.$("#create-port-row");
     els.visible = VL.$("#create-visible");
@@ -197,9 +204,10 @@
     // 只要检测到了，就必须把结果**填进输入框**：早先只有"检测到多个"那条分支才回填，
     // 单个端口时框里还停在 25565、提示却写着"已检测到 65239，请确认"——没有可确认的东西，
     // 玩家就这么建房，房间就开在一个没人监听的端口上，对端隧道打通了也连不进去。
-    var cur = parseInt(els.port.value, 10);
+    var curRaw = String(els.port.value || "").trim();
+    var cur = parseInt(curRaw, 10);
     var has = detectedPorts.some(function (p) { return p.port === cur; });
-    if (detectedPorts.length && !has) {
+    if (detectedPorts.length && !has && !portEdited) {
       els.port.value = detectedPorts[0].port;
       cur = detectedPorts[0].port;
     }
@@ -224,41 +232,148 @@
   // 玩家手改过的端口会被一次语言切换悄悄换掉。
   function portHintText() {
     if (!detectedPorts.length) {
-      return VL.t("voxlink.app.create.port_none", "未检测到正在运行的 MC，请手动输入端口");
+      return VL.t("voxlink.app.create.port_none", "未检测到正在运行的游戏，请手动输入端口");
     }
     if (detectedPorts.length === 1) {
-      return VL.t("voxlink.app.create.port_one", "已填入检测到的 MC 端口 %s，不对请手动改", detectedPorts[0].port);
+      return VL.t("voxlink.app.create.port_one", "已填入检测到的游戏端口 %s，不对请手动改", detectedPorts[0].port);
     }
-    return VL.t("voxlink.app.create.port_many", "检测到 %s 个 MC 端口，已选用第一个，可在旁边下拉里换", detectedPorts.length);
+    return VL.t("voxlink.app.create.port_many", "检测到 %s 个游戏端口，已选用第一个，可在旁边下拉里换", detectedPorts.length);
   }
 
   function renderPortHint() {
     setPortHint(detectedPorts.length ? "ok" : "neutral", portHintText());
   }
 
+  /* ---------------- 端口协议探测：有服务 → 是否 MC → 版本 ---------------- */
+  function scheduleProbe(delay) {
+    clearTimeout(probeTimer);
+    probeTimer = setTimeout(function () {
+      var port = resolveHostPort();
+      if (!isFinite(port)) {
+        probeSeq++;
+        portProbe = null;
+        renderPortSuggest();
+        return;
+      }
+      probeGamePort(port);
+    }, typeof delay === "number" ? delay : 350);
+  }
+
+  async function probeGamePort(port) {
+    var seq = ++probeSeq;
+    portProbe = { port: port, probing: true };
+    renderPortSuggest();
+    try {
+      var data = await VL.api("DetectGamePort", port);
+      if (seq !== probeSeq) return;
+      portProbe = Object.assign({ port: port }, data || {});
+    } catch (e) {
+      if (seq !== probeSeq) return;
+      portProbe = e && e.code === "NO_BACKEND"
+        ? null
+        : { port: port, listening: false, isMc: false, error: VL.errText(e) };
+    }
+    renderPortSuggest();
+  }
+
+  function renderPortSuggest() {
+    if (!els.portSuggest) return;
+    var p = portProbe;
+    var currentPort = resolveHostPort();
+    if (!p || p.probing || p.port !== currentPort) {
+      els.portSuggest.classList.add("hidden");
+      els.portSuggest.innerHTML = "";
+      return;
+    }
+    var html = "";
+    if (p.isMc && p.versionKnown && p.version && p.version !== "未知") {
+      var applied = resolveGameVersion() === p.version;
+      var loaderText = p.loader ? " · " + p.loader : "";
+      html = '<span>' +
+        VL.t("voxlink.app.create.detected_version", "检测到您是 %s 版本", p.version + loaderText) +
+        '</span><button type="button" class="btn btn-ghost btn-sm" id="create-suggest-apply"' +
+        (applied ? " disabled" : "") + '>' +
+        (applied ? VL.t("voxlink.app.create.detected_applied", "已选择") : VL.t("voxlink.app.create.detected_apply", "一键选择")) +
+        "</button>";
+    } else if (p.isMc) {
+      html = '<span>' +
+        VL.t("voxlink.app.create.detected_mc_unknown", "检测到 Minecraft，但版本未知，请手动填写游戏版本") +
+        '</span><button type="button" class="btn btn-ghost btn-sm" id="create-suggest-unknown">' +
+        VL.t("voxlink.app.create.detected_use_unknown", "使用“未知”") + "</button>";
+    } else if (p.listening) {
+      html = '<span>' +
+        VL.t("voxlink.app.create.detected_non_mc", "检测到端口有服务运行，但不是 Minecraft（其他游戏也可正常开房）") +
+        "</span>";
+    } else if (p.listening === false) {
+      html = '<span>' +
+        VL.t("voxlink.app.create.detected_no_service", "未检测到该端口有游戏在运行，请确认游戏已启动") +
+        "</span>";
+    }
+    if (!html) {
+      els.portSuggest.classList.add("hidden");
+      els.portSuggest.innerHTML = "";
+      return;
+    }
+    els.portSuggest.innerHTML = html;
+    els.portSuggest.classList.remove("hidden");
+  }
+
+  function bindPortSuggest() {
+    if (!els.portSuggest) return;
+    els.portSuggest.addEventListener("click", function (ev) {
+      var button = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+      if (!button || !portProbe) return;
+      if (button.id === "create-suggest-apply" && portProbe.version) {
+        els.version.value = portProbe.version;
+        if (portProbe.loader && els.loader) {
+          els.loader.value = portProbe.loader;
+          els.loader.dataset.userEdited = "1";
+        }
+        els.error.classList.add("hidden");
+        renderPortSuggest();
+      } else if (button.id === "create-suggest-unknown") {
+        els.version.value = "未知";
+        els.error.classList.add("hidden");
+        renderPortSuggest();
+      }
+    });
+  }
+
   /* ---------------- 端口自动检测 ---------------- */
   async function detectPorts() {
+    var seq = ++detectSeq;
     els.portDetect.disabled = true;
     var label = els.portDetect.textContent;
     els.portDetect.textContent = VL.t("voxlink.app.create.detecting", "检测中…");
-    if (els.portHint) setPortHint("neutral", VL.t("voxlink.app.create.detecting_hint", "正在检测本地 MC 端口…"));
+    if (els.portHint) setPortHint("neutral", VL.t("voxlink.app.create.detecting_hint", "正在检测本地游戏端口…"));
+    var ok = false;
     try {
       var data = await VL.api("DetectMcPorts");
+      if (seq !== detectSeq) return;
       var ports = (data && data.ports) || [];
       detectedPorts = ports.filter(function (p) {
         return p && (p.port !== undefined && p.port !== null) && /^\d+$/.test(String(p.port));
       });
+      ok = true;
     } catch (e) {
+      if (seq !== detectSeq) return;
       detectedPorts = [];
       if (e.code !== "NO_BACKEND") {
         setPortHint("neutral", VL.t("voxlink.app.create.detect_failed", "检测失败：%s", VL.errText(e)));
       } else {
-        setPortHint("neutral", VL.t("voxlink.app.create.port_none", "未检测到正在运行的 MC，请手动输入端口"));
+        setPortHint("neutral", VL.t("voxlink.app.create.port_none", "未检测到正在运行的游戏，请手动输入端口"));
       }
     }
-    renderPortState();
+    if (seq !== detectSeq) return;
+    if (ok) {
+      renderPortState();
+    } else if (els.portSelect) {
+      els.portSelect.classList.add("hidden");
+      els.portSelect.innerHTML = "";
+    }
     els.portDetect.disabled = false;
     els.portDetect.textContent = label;
+    scheduleProbe(0);
   }
 
   // 进入创建页时被 app.js 调用一次：自动检测 + 若首个端口自动填进端口框
@@ -293,6 +408,7 @@ function resolveLoader() {
   }
 
   async function create() {
+    if (creating) return;
     els.error.classList.add("hidden");
     clearPortError();
 
@@ -305,12 +421,12 @@ function resolveLoader() {
 
     var hostPort = resolveHostPort();
     if (!isFinite(hostPort)) {
-      showError(VL.t("voxlink.app.create.need_port", "请填写本地 MC 端口（1024 - 65535 的整数），可点右侧“重新检测”"));
+      showError(VL.t("voxlink.app.create.need_port", "请填写本地游戏端口（1024 - 65535 的整数），可点右侧“重新检测”"));
       els.port.focus();
       return;
     }
 
-    // 游戏版本非必填：不填的房间只在网页端/应用端可见（游戏内大厅按版本筛不到它）
+    // 游戏版本非必填：不填的房间只在网页端/应用端可见；填了（加载器可选）才进入模组端大厅
     var gameVersion = resolveGameVersion();
 
     var req = {
@@ -323,6 +439,7 @@ function resolveLoader() {
       gameVersion: gameVersion
     };
 
+    creating = true;
     setBusy(true);
     try {
       var data = await VL.api("CreateRoom", JSON.stringify(req));
@@ -337,8 +454,10 @@ function resolveLoader() {
       } else if (e.code !== "NO_BACKEND") {
         showError(VL.errText(e));
       }
+    } finally {
+      creating = false;
+      setBusy(false);
     }
-    setBusy(false);
   }
 
   function setBusy(b) {
@@ -362,6 +481,7 @@ function resolveLoader() {
 
     // 用户自己改端口时：如有多个检测结果，旁挂小下拉跟着同步
     els.port.addEventListener("input", function () {
+      portEdited = true;
       els.error.classList.add("hidden");
       if (els.portSelect && !els.portSelect.classList.contains("hidden")) {
         var cur = parseInt(els.port.value, 10);
@@ -374,9 +494,11 @@ function resolveLoader() {
         if (els.portSelect.value) {
           els.port.value = els.portSelect.value;
           els.error.classList.add("hidden");
+          scheduleProbe(0);
         }
       });
     }
+    bindPortSuggest();
 
     els.categoryCustom.addEventListener("input", function () { els.error.classList.add("hidden"); });
     els.version.addEventListener("input", function () { els.error.classList.add("hidden"); });
@@ -386,7 +508,10 @@ function resolveLoader() {
     }
     els.btn.addEventListener("click", create);
     if (els.port) {
-      els.port.addEventListener("input", function () { clearPortError(); });
+      els.port.addEventListener("input", function () {
+        clearPortError();
+        scheduleProbe(350);
+      });
     }
     if (els.portDetect) {
       els.portDetect.addEventListener("click", function () { clearPortError(); });
@@ -408,6 +533,7 @@ function resolveLoader() {
     VL.onLangChange(function () {
       renderInstances();
       renderPortHint();
+      renderPortSuggest();
       setBusy(!!els.btn.disabled);
     });
   };
@@ -423,19 +549,28 @@ function resolveLoader() {
     els.name.value = "";
     els.pw.value = "";
     els.version.value = "";
-    if (els.loader) els.loader.value = "fabric";
+    if (els.loader) {
+      els.loader.value = "";
+      delete els.loader.dataset.userEdited;
+    }
     els.category.value = "";
     els.categoryCustom.value = "";
     els.categoryCustomField.classList.add("hidden");
     els.port.value = "";
+    portEdited = false;
     detectedPorts = [];
+    detectSeq++;
+    clearTimeout(probeTimer);
+    probeSeq++;
+    portProbe = null;
+    renderPortSuggest();
     if (els.portSelect) {
       els.portSelect.classList.add("hidden");
       els.portSelect.innerHTML = "";
     }
     if (els.portHint) {
       els.portHint.classList.remove("form-hint-ok", "form-hint-neutral");
-      els.portHint.textContent = VL.t("voxlink.app.create.port_autohint", "进入此页后会自动检测本机 MC 端口…");
+      els.portHint.textContent = VL.t("voxlink.app.create.port_autohint", "进入此页后会自动检测本机游戏端口…");
     }
     clearPortError();
     els.visible.checked = true;

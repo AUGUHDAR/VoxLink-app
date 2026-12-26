@@ -606,3 +606,49 @@ body {
   height: 0;
   display: none;
 }
+
+/* 移动端没有桌面文件管理器：日志卡只保留路径/占用/清理，
+   打开目录、更改目录、恢复默认依赖桌面壳能力，隐藏避免点了报错。 */
+#set-log-open, #set-log-move, #set-log-default { display: none !important; }
+
+/* 日志卡片在手机上的排版：收紧标题说明间距，路径用等宽字放在浅底块里 */
+#set-log-card .card-head { margin-bottom: 8px; }
+#set-log-card .form-hint { margin-top: 0; }
+#set-log-card .field { margin-bottom: 12px; }
+#set-log-card .field-label { margin-bottom: 4px; }
+#set-log-path {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-alt, rgba(127, 127, 127, 0.08));
+  color: var(--text-muted);
+}
+
+/* ---- 移动端工单附件 chip：去除原生按钮外观，给可点区域留够尺寸 ---- */
+.ticket-files .chip.ticket-chip { min-height: 38px; padding: 3px 4px 3px 12px; }
+.ticket-chip-rm { width: 34px; height: 34px; font-size: 20px; }
+
+/* ---- 房间页连接卡：状态说明与耗时/重试信息分行，避免长文案挤成两列重叠 ---- */
+.conn-phase {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 4px;
+  align-items: start;
+  line-height: 1.5;
+}
+.conn-spinner { grid-column: 1; grid-row: 1; margin-top: 3px; }
+.conn-phase-text { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
+.conn-timer {
+  grid-column: 2;
+  grid-row: 2;
+  margin-left: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+#mods-refresh { margin-left: auto; }
+.room-head { row-gap: 8px; }

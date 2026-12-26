@@ -20,11 +20,7 @@ pub struct StunMappedAddr {
     pub port: i32,
 }
 
-impl StunMappedAddr {
-    pub fn is_valid(&self) -> bool {
-        !self.ip.is_empty() && self.port > 0
-    }
-}
+impl StunMappedAddr {}
 
 pub fn build_request() -> [u8; STUN_HEADER_LEN] {
     let mut request = [0; STUN_HEADER_LEN];

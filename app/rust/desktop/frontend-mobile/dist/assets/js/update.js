@@ -8,6 +8,7 @@
   var els = {};
   var info = null;
   var busy = false;
+  var ready = false;
 
   function cache() {
     els.modal = VL.$("#upd-modal");
@@ -25,6 +26,7 @@
   function openModal(v) {
     if (!els.modal) return;
     info = v;
+    ready = false;
     if (els.current) els.current.textContent = "v" + (v.current || "");
     if (els.latest) els.latest.textContent = "v" + (v.version || "");
     if (els.notes) els.notes.textContent = v.notes || VL.t("voxlink.app.update.no_notes", "本次更新没有额外说明");
@@ -34,7 +36,10 @@
         : "";
     }
     if (els.progress) els.progress.classList.add("hidden");
-    if (els.now) els.now.disabled = false;
+    if (els.now) {
+      els.now.disabled = false;
+      els.now.textContent = VL.t("voxlink.app.update.now", "立即更新");
+    }
     if (els.later) els.later.disabled = false;
     els.modal.classList.remove("hidden");
   }
@@ -53,6 +58,11 @@
     if (els.progressText) els.progressText.textContent = VL.t("voxlink.app.update.downloading", "正在下载…");
 
     try {
+      if (ready) {
+        var applied = await VL.api("ApplyUpdate");
+        if (applied && applied.ok === false) throw new Error(applied.error || "安装更新失败");
+        return;
+      }
       var r = await VL.api("StartUpdateDownload");
       if (!r || !r.started) throw new Error((r && r.error) || "启动更新失败");
     } catch (e) {
@@ -77,9 +87,13 @@
   }
 
   /* ---------------- 事件：下载进度 / 失败 ---------------- */
+  function eventBody(ev) {
+    return (ev && ev.data) || ev || {};
+  }
+
   function bindEvents() {
     VL.on("update:progress", function (ev) {
-      var p = (ev && ev.data && ev.data.progress) || 0;
+      var p = eventBody(ev).progress || 0;
       if (els.fill) els.fill.style.width = p + "%";
       if (els.progressText) {
         els.progressText.textContent = VL.t("voxlink.app.update.progress", "正在下载 %s%%…", p);
@@ -90,13 +104,20 @@
       if (els.now) els.now.disabled = false;
       if (els.later) els.later.disabled = false;
       if (els.progress) els.progress.classList.add("hidden");
-      var msg = (ev && ev.data && ev.data.error) || "未知错误";
+      var msg = eventBody(ev).error || "未知错误";
       VL.toast(VL.t("voxlink.app.update.failed", "更新失败：%s", msg), "error");
     });
     VL.on("update:ready", function () {
-      if (els.progressText) els.progressText.textContent = VL.t("voxlink.app.update.restarting", "更新完成，正在重启…");
-      if (els.now) els.now.disabled = true;
-      if (els.later) els.later.disabled = true;
+      ready = true;
+      busy = false;
+      if (els.progress) els.progress.classList.remove("hidden");
+      if (els.fill) els.fill.style.width = "100%";
+      if (els.progressText) els.progressText.textContent = VL.t("voxlink.app.update.ready", "更新已下载完成");
+      if (els.now) {
+        els.now.disabled = false;
+        els.now.textContent = VL.t("voxlink.app.update.install", "安装并重启");
+      }
+      if (els.later) els.later.disabled = false;
     });
   }
 

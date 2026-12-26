@@ -17,7 +17,7 @@ use super::turn::{
     MT_ALLOCATE_SUCCESS, MT_CHANNEL_BIND_REQUEST, MT_CHANNEL_BIND_SUCCESS,
     MT_CREATE_PERMISSION_REQUEST, MT_CREATE_PERMISSION_SUCCESS, MT_REFRESH_REQUEST, TRANSPORT_UDP,
 };
-use crate::transport::rudp_conn::{udp_send_to, LogFn};
+use crate::transport::rudp_conn::udp_send_to;
 
 // ---- 常量（逐条抄录）----
 
@@ -72,70 +72,7 @@ impl StdTurnSession {
     }
 }
 
-/// 单次事务结果；`None` 表示超时/无匹配响应。
-fn std_turn_transact(
-    sock: &Arc<UdpSocket>,
-    server_addr: SocketAddr,
-    request: &MessageBuilder,
-    integrity_key: Option<&[u8]>,
-    total_budget: Duration,
-) -> Option<TurnMessage> {
-    let packet = request.build(integrity_key);
-    let deadline = Instant::now() + total_budget;
-    let mut buf = vec![0u8; STD_TURN_RECV_BUF_LEN];
-    let mut rto = STD_TURN_TX_RTO;
-    let mut round = 0usize;
-
-    while Instant::now() < deadline && round < STD_TURN_TX_MAX_ROUNDS {
-        udp_send_to(Some(sock), &packet, server_addr);
-        round += 1;
-        let round_end = (Instant::now() + rto).min(deadline);
-        while Instant::now() < round_end {
-            // 同步轮询：Go 用 SetReadDeadline(roundEnd) + 阻塞读。
-            let wait = round_end.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                break;
-            }
-            let Ok(received) = poll_once(sock, &mut buf, wait) else {
-                break;
-            };
-            let Some((n, _)) = received else {
-                break;
-            };
-            if let Some(message) = parse_message(&buf[..n]) {
-                if message.transaction_id == *request.transaction_id() {
-                    return Some(message);
-                }
-            }
-        }
-        rto *= 3;
-    }
-    None
-}
-
-/// 单次非阻塞尝试：在 `wait` 内收一个包（超时返回 Ok(None)）。
-fn poll_once(
-    sock: &Arc<UdpSocket>,
-    buf: &mut [u8],
-    wait: Duration,
-) -> Result<Option<(usize, SocketAddr)>, ()> {
-    // try_recv_from 免阻塞；忙等粒度 1ms，与 Go 的 100ms 读超时同量级
-    let deadline = Instant::now() + wait;
-    loop {
-        match sock.try_recv_from(buf) {
-            Ok(value) => return Ok(Some(value)),
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return Ok(None);
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Err(_) => return Err(()),
-        }
-    }
-}
-
-/// 异步版事务（供 async 上下文调用；语义与同步版一致）。
+/// 异步版事务（供 async 上下文调用）。
 async fn std_turn_transact_async(
     sock: &Arc<UdpSocket>,
     server_addr: SocketAddr,
@@ -379,32 +316,6 @@ impl StdTurnKeepalive {
     /// 停保活（幂等）。
     pub fn stop(&self) {
         self.stop.store(true, SeqCst);
-    }
-}
-
-/// 同步事务的公开薄封装（用例/同步上下文用）。
-pub fn std_turn_transact_blocking(
-    session: &Arc<StdTurnSession>,
-    request: &MessageBuilder,
-    integrity_key: Option<&[u8]>,
-    total_budget: Duration,
-) -> Option<TurnMessage> {
-    std_turn_transact(
-        &session.sock,
-        session.server_addr,
-        request,
-        integrity_key,
-        total_budget,
-    )
-}
-
-/// 日志用：把凭证错误码落到 net log（调用点统一口径）。
-pub fn log_std_turn_cred_rejected(logf: Option<&LogFn>, code: &str, message: &str) {
-    if let Some(logf) = logf {
-        logf(
-            "warn",
-            &format!("标准 TURN 凭证被拒: error={code} message={message}"),
-        );
     }
 }
 

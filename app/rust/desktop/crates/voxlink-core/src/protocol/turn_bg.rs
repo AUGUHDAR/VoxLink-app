@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::net::UdpSocket;
 
-use super::turn_flow::{StopHandle, TurnOrchestrator, PHASE_PRELAY_HINT, STATUS_TRYING};
+use super::turn_flow::{StopHandle, TurnOrchestrator};
 use crate::transport::rudp_conn::RudpConn;
 use crate::transport::udp_path::{
     can_retry_switch, next_streak, promote_ready, standby_action, StandbyAction,
@@ -16,35 +16,10 @@ use crate::transport::udp_path::{
 
 // ---- 常量（逐条抄录）----
 
-/// 监视器拍 30s
-pub const TURN_BG_MONITOR_PERIOD: Duration = Duration::from_secs(30);
 /// 首轮后台打洞 2s
 pub const TURN_BG_FIRST_PUNCH: Duration = Duration::from_secs(2);
-/// 后台升直连窗口 6min（对齐 Java GoldenPunchPlan.STOP_AT_MS=360s）。
-/// 之前是 600s：TURN 建桥后多打 4 分钟无用直连，白耗 PPD/电量和日志，
-/// 还会推迟 p2p_given_up。Java 的 10min 只存在于已退役的 legacy 监视器。
-pub const TURN_BG_WINDOW: Duration = Duration::from_secs(360);
-/// 稳定观察拍 1s
-pub const TURN_SWITCH_WATCH_PERIOD: Duration = Duration::from_secs(1);
-/// promote 后 11s 收尾
-pub const TURN_SWITCH_DROP_DELAY: Duration = Duration::from_secs(11);
-/// 连续 6 拍稳定
-pub const TURN_SWITCH_STREAK_NEEDED: i32 = 6;
-/// 次路径 2s 内有收包记一次活
-pub const TURN_SECONDARY_ALIVE_WINDOW: Duration = Duration::from_millis(2000);
-/// 后台直连打洞预算 5s
-pub const TURN_BG_PUNCH_TIMEOUT: Duration = Duration::from_secs(5);
-/// 热备打洞预算 10s
-pub const TURN_STANDBY_PUNCH_TIMEOUT: Duration = Duration::from_secs(10);
-/// 热备 keepalive 15s
-pub const HOTSTANDBY_KEEPALIVE_EVERY: Duration = Duration::from_secs(15);
 
 impl TurnOrchestrator {
-    /// TURN 传输是否在承载（等价 turnActive）
-    pub fn turn_carrying_active(&self) -> bool {
-        self.turn_active()
-    }
-
     /// 起后台监视器（重复调用被首道守卫挡掉）
     pub fn start_turn_bg_monitor(&self) {
         let stop = StopHandle::new();
@@ -592,7 +567,3 @@ impl TurnOrchestrator {
         self.lock().bg_deadline_ms
     }
 }
-
-/// 与 Go 对齐的阶段常量（供桥接层使用）
-pub const PHASE_TURN_BG: &str = PHASE_PRELAY_HINT;
-pub const BG_STATUS_TRYING: &str = STATUS_TRYING;

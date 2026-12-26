@@ -13,7 +13,7 @@ pub(crate) struct MockResponse {
 pub(crate) struct MockServer {
     pub url: String,
     requests: mpsc::Receiver<String>,
-    worker: Option<thread::JoinHandle<()>>,
+    _worker: Option<thread::JoinHandle<()>>,
 }
 
 impl MockServer {
@@ -90,7 +90,7 @@ impl MockServer {
         Self {
             url,
             requests,
-            worker: Some(worker),
+            _worker: Some(worker),
         }
     }
 

@@ -21,7 +21,7 @@ android {
         minSdk 26
         targetSdk 34
         versionCode 3
-        versionName '1.0.3'
+        versionName '1.0.4'
         // 默认只带 arm64 控体积；本地模拟器测试用 -PvoxlinkAbi=x86_64 出测试包
         def wantedAbis = (project.hasProperty('voxlinkAbi')
             ? project.property('voxlinkAbi') : 'arm64-v8a').split(',').collect { it.trim() }
@@ -73,5 +73,6 @@ android {
 }
 
 dependencies {
-    // 刻意零依赖：全部用 framework API，首包构建不需要拉任何库
+    // 运行时保持零第三方依赖；仅 JVM 单测引入 JUnit。
+    testImplementation 'junit:junit:4.13.2'
 }

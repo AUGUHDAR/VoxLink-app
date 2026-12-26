@@ -37,9 +37,6 @@ struct Captured {
 struct Mock {
     base_url: String,
     requests: Arc<Mutex<Vec<Captured>>>,
-    upload_started: Option<Arc<std::sync::Barrier>>,
-    release_upload: Option<Arc<std::sync::Barrier>>,
-    release_first_only: bool,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -175,9 +172,6 @@ impl Mock {
         Self {
             base_url: format!("http://{address}"),
             requests,
-            upload_started,
-            release_upload,
-            release_first_only,
             stop,
             worker: Some(worker),
         }
@@ -639,4 +633,23 @@ fn utf8_log_bytes_pass_through_unchanged() {
     let raw = "已连接 OK\n".as_bytes().to_vec();
     let out = normalize_log_bytes_to_utf8(raw.clone());
     assert_eq!(out, raw, "合法 UTF-8 不应被改写");
+}
+
+/// 生产 Go 服务端只从 `?route=`（或 `/api/v1/`）解析路由：裸路径 `/log/status` 会 404。
+#[test]
+fn route_url_uses_query_route() {
+    assert_eq!(
+        route_url("https://link.voxdev.top/", LOG_ROUTE_STATUS),
+        "https://link.voxdev.top/?route=/log/status"
+    );
+    assert_eq!(
+        route_url("http://127.0.0.1:1145", LOG_ROUTE_UPLOAD),
+        "http://127.0.0.1:1145/?route=/log/upload"
+    );
+    let mut config = LogUploadConfig::new(std::path::PathBuf::from("settings.json"));
+    config.server_url = "https://link.voxdev.top".to_owned();
+    assert_eq!(
+        route(&config, LOG_ROUTE_STATUS),
+        "https://link.voxdev.top/?route=/log/status"
+    );
 }

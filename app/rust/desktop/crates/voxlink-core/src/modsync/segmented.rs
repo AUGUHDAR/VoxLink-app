@@ -27,7 +27,6 @@ pub(crate) const SLOW_WINDOW_MS: u64 = 8_000;
 pub(crate) const SLOW_SMALL_WINDOW_MS: u64 = 4_000;
 pub(crate) const SLOW_LARGE_MIN_BPS: f64 = 256.0 * 1024.0;
 pub(crate) const SLOW_SMALL_MIN_BPS: f64 = 32.0 * 1024.0;
-pub(crate) const SLOW_WARMUP_MS: u64 = 15_000;
 pub(crate) const MAX_BYTES: i64 = 512 * 1024 * 1024;
 pub(crate) const CACHE_VERSION: i64 = 1;
 pub(crate) const MIRROR_HASH_HEADER: &str = "x-bmclapi-hash";
