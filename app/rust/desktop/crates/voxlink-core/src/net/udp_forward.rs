@@ -402,16 +402,18 @@ mod tests {
         assert!(bridge.is_active());
         assert_eq!(bridge.port_count(), 1);
 
-        // 本机客户端 → 桥的 loopback:port
-        let client = UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
-        client.send_to(b"voice", ("127.0.0.1", port)).await.unwrap();
-
         // 对端应从隧道收到 [端口头][载荷]（VOICE 帧走 handler）
+        // 先挂 handler 再发包，回环转发快，后挂会漏帧
         let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = std::sync::Arc::clone(&captured);
         peer.set_voice_handler(Some(std::sync::Arc::new(move |payload: &[u8]| {
             sink.lock().unwrap().push(payload.to_vec());
         })));
+
+        // 本机客户端 → 桥的 loopback:port
+        let client = UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        client.send_to(b"voice", ("127.0.0.1", port)).await.unwrap();
+
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while std::time::Instant::now() < deadline && captured.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;

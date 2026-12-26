@@ -6,6 +6,7 @@ use std::time::Duration;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 use tokio::process::Command;
 
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_MC_PORTS: usize = 3;
 const MC_PROCESS_KEYWORDS: [&str; 7] = [
@@ -510,6 +511,7 @@ async fn command_output(program: &str, args: &[&str]) -> Result<Vec<u8>, CoreErr
     Ok(output.unwrap_or_default())
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn csv_records(output: &str) -> Result<Vec<Vec<String>>, CoreError> {
     fn parse_records(input: &str) -> Option<Vec<Vec<String>>> {
         let mut records = Vec::new();
@@ -572,12 +574,14 @@ fn csv_records(output: &str) -> Result<Vec<Vec<String>>, CoreError> {
         .ok_or_else(|| process_error("端口探测", "解析 CSV", "引号未闭合"))
 }
 
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone)]
 pub(crate) struct JavaProcess {
     pub pid: u32,
     pub command_line: String,
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn parse_java_process_csv(output: &str) -> Result<Vec<JavaProcess>, CoreError> {
     let records = csv_records(output)?;
     let headers = records
@@ -617,6 +621,7 @@ pub(crate) fn parse_java_process_csv(output: &str) -> Result<Vec<JavaProcess>, C
     Ok(processes)
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn parse_netstat_listening(output: &str) -> Vec<McPort> {
     let mut entries = Vec::new();
     for line in output.lines() {
@@ -953,6 +958,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(processes.len(), 2);
+        assert_eq!(processes[0].pid, 42);
+        assert_eq!(processes[1].pid, 43);
         assert!(is_mc_process_line(&processes[1].command_line));
         assert!(!is_mc_process_line(&processes[0].command_line));
         assert!(parse_java_process_csv("Wrong,Header\n1,2\n").is_err());
