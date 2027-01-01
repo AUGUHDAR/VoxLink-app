@@ -574,7 +574,8 @@ fn csv_records(output: &str) -> Result<Vec<Vec<String>>, CoreError> {
         .ok_or_else(|| process_error("端口探测", "解析 CSV", "引号未闭合"))
 }
 
-#[cfg(any(target_os = "windows", test))]
+// Windows 的进程列表与 macOS 的 ps 扫描共用这个结构体；只放行 windows/test 会让 macOS 正式构建报未定义类型。
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 #[derive(Debug, Clone)]
 pub(crate) struct JavaProcess {
     pub pid: u32,
