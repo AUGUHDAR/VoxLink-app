@@ -429,6 +429,66 @@ async fn ice_restart_resets_round_state() {
     assert_eq!(state.guest.retry_round, 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ice_restart_clears_stale_fake_direct() {
+    let _guard = crate::loopback_test_lock().await;
+    let (engine, _) = guest_engine();
+    engine.st().guest.last_offer = Some(json!({"hostPort": 25565}));
+    // 假直连：p2p_done 置位但载具已判死（关闭）
+    let sock = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let rc = crate::transport::RudpConn::new(sock, None);
+    rc.close().unwrap();
+    {
+        let mut state = engine.st();
+        state.punch.rudp = Some(rc);
+        state.punch.p2p_done = true;
+        state.guest.last_ice_restart_ms = 0;
+    }
+    engine.guest_ice_restart();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let state = engine.st();
+    assert!(!state.punch.p2p_done, "假直连必须被清掉");
+    assert!(state.guest.active, "拆掉旧载具后必须能开新周期");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_relay_director_waits_for_direct_confirmation() {
+    let _guard = crate::loopback_test_lock().await;
+    let (engine, _) = guest_engine();
+    let sa = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sb = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_b = sb.local_addr().unwrap();
+    let rc = crate::transport::RudpConn::new(sa.clone(), Some(addr_b));
+    {
+        let mut state = engine.st();
+        state.punch.rudp = Some(rc.clone());
+        state.punch.p2p_done = true;
+    }
+    let director = Arc::new(crate::relay::auto::AutoRelayDirector::new());
+    // 打洞判胜但未收到对端帧：不得当「已赢」停导演
+    assert!(
+        engine.auto_relay_tick_once(&director).await,
+        "未证实的直连不得停导演"
+    );
+
+    // 对端发来任意合法帧 → 已证实 → 正常停导演
+    rc.start();
+    let other = crate::transport::RudpConn::new(sb.clone(), Some(sa.local_addr().unwrap()));
+    other.start();
+    other.write(b"hi").await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !rc.peer_confirmed() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(rc.peer_confirmed(), "收到对端帧后应已证实");
+    assert!(
+        !engine.auto_relay_tick_once(&director).await,
+        "已证实的直连应停导演"
+    );
+    let _ = other.close();
+    let _ = rc.close();
+}
+
 // ---- 会话总超时 ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

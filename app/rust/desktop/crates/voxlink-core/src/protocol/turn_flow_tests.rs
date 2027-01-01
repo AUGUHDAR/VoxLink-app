@@ -54,6 +54,7 @@ struct TestHost {
     session_present: AtomicBool,
     signal_unhealthy: AtomicBool,
     direct_won: AtomicBool,
+    direct_confirmed: AtomicBool,
     my_mapped: Mutex<Option<SocketAddr>>,
     peer_mapped: Mutex<Option<SocketAddr>>,
     punch: Mutex<Option<PunchFn>>,
@@ -73,6 +74,7 @@ impl TestHost {
             session_present: AtomicBool::new(true),
             signal_unhealthy: AtomicBool::new(false),
             direct_won: AtomicBool::new(false),
+            direct_confirmed: AtomicBool::new(false),
             my_mapped: Mutex::new(None),
             peer_mapped: Mutex::new(None),
             punch: Mutex::new(None),
@@ -94,6 +96,10 @@ impl TestHost {
 
     fn set_direct_won(&self, value: bool) {
         self.direct_won.store(value, SeqCst);
+    }
+
+    fn set_direct_confirmed(&self, value: bool) {
+        self.direct_confirmed.store(value, SeqCst);
     }
 
     fn set_my_mapped(&self, value: Option<SocketAddr>) {
@@ -216,6 +222,10 @@ impl TurnHost for TestHost {
 
     fn p2p_peer_connected(&self) -> bool {
         self.direct_won.load(SeqCst)
+    }
+
+    fn p2p_peer_confirmed(&self, _from: &str) -> bool {
+        self.direct_confirmed.load(SeqCst)
     }
 
     fn start_host_lazy_bridge(&self, _transport: Arc<RudpConn>, _host_port: i32) {}
@@ -1332,6 +1342,7 @@ async fn host_ignores_turn_alloc_when_direct_won() {
     let inner = TestHost::new(String::new());
     inner.set_host(true);
     inner.set_direct_won(true);
+    inner.set_direct_confirmed(true);
     let orchestrator = orchestrator_with(inner.clone());
 
     orchestrator.host_on_turn_alloc(
@@ -1346,6 +1357,24 @@ async fn host_ignores_turn_alloc_when_direct_won() {
     let nack = inner.signal("turn_nack").expect("必须回 nack");
     assert_eq!(nack["reason"], "direct_won");
     assert!(!orchestrator.turn_active());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_accepts_turn_alloc_when_direct_unconfirmed() {
+    #[allow(clippy::await_holding_lock)]
+    let _serial = crate::loopback_test_lock().await;
+    let inner = TestHost::new(String::new());
+    inner.set_host(true);
+    // 打洞判胜但未收到对端任何帧（假直连）：不得以 direct_won 拒 TURN
+    inner.set_direct_won(true);
+    let orchestrator = orchestrator_with(inner.clone());
+
+    orchestrator.host_on_turn_alloc(
+        "guest-1",
+        &json!({"sessionId": "short", "host": "127.0.0.1", "port": 3478, "ticket": "t"}),
+    );
+    let nack = inner.signal("turn_nack").expect("必须回 nack");
+    assert_eq!(nack["reason"], "bad_alloc", "未证实不得按 direct_won 拦");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

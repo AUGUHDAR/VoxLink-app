@@ -341,6 +341,7 @@ pub struct RudpConn {
     last_heartbeat_ms: AtomicI64,
     heartbeat_fail_streak: AtomicI32,
     heartbeat_ever_rx: AtomicBool,
+    peer_rx_seen: AtomicBool,
     tx_no_ack_streak: AtomicI32,
     tx_no_ack_last_oldest: AtomicI64,
     pub(crate) last_send_ms: AtomicI64,
@@ -418,6 +419,7 @@ impl RudpConn {
             last_heartbeat_ms: AtomicI64::new(0),
             heartbeat_fail_streak: AtomicI32::new(0),
             heartbeat_ever_rx: AtomicBool::new(false),
+            peer_rx_seen: AtomicBool::new(false),
             tx_no_ack_streak: AtomicI32::new(0),
             tx_no_ack_last_oldest: AtomicI64::new(-1),
             last_send_ms: AtomicI64::new(0),
@@ -1117,6 +1119,12 @@ impl RudpConn {
 
     fn mark_recv(&self) {
         self.last_recv.store(now_ms(), SeqCst);
+        self.peer_rx_seen.store(true, SeqCst);
+    }
+
+    /// 是否收到过对端任一合法帧（直连已证实的判据）。
+    pub fn peer_confirmed(&self) -> bool {
+        self.peer_rx_seen.load(SeqCst)
     }
 
     /// 帧分发（对齐模组 processFrame 的类型语义）。
@@ -1993,6 +2001,19 @@ mod tests {
         a.write(&payload).await.unwrap();
         // 1400 分块 → 多块按序交付
         read_expect(&b, &payload).await;
+        a.close().unwrap();
+        b.close().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peer_confirmed_only_after_rx() {
+        #[allow(clippy::await_holding_lock)]
+        let _serial = crate::loopback_test_lock().await;
+        let (a, b) = start_pair().await;
+        assert!(!a.peer_confirmed(), "刚建连不得算已证实");
+        a.write(b"hello").await.unwrap();
+        read_expect(&b, b"hello").await;
+        assert!(b.peer_confirmed(), "收到对端 DATA 帧即已证实");
         a.close().unwrap();
         b.close().unwrap();
     }

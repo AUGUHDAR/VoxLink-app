@@ -40,7 +40,7 @@ pub mod transport;
 pub mod ui_server;
 pub mod update;
 
-pub const APP_VERSION: &str = "1.0.4";
+pub const APP_VERSION: &str = "1.0.5";
 pub const CLIENT_PROTOCOL_VERSION: u32 = 7;
 pub const DEFAULT_SERVER_URL: &str = "https://link.voxdev.top";
 

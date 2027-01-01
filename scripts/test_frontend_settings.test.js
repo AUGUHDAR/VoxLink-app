@@ -30,7 +30,7 @@ async function boot(opts = {}) {
   doc.byId.set("msi-modal", modal);
 
   const settings = Object.assign({
-    version: "1.0.4",
+    version: "1.0.5",
     theme: "light",
     relayEnabled: true,
     autoUpdate: true,
@@ -117,7 +117,7 @@ test("settings boot loads settings, modsync view and log info", async () => {
       ]
     }
   });
-  assert.equal(b.q("#settings-version").textContent, "v1.0.4");
+  assert.equal(b.q("#settings-version").textContent, "v1.0.5");
   assert.equal(b.q("#set-theme").value, "light");
   assert.equal(b.env.document.documentElement.getAttribute("data-theme"), "light");
   assert.equal(b.q("#set-relay").checked, true);

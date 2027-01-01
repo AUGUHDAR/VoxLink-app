@@ -1153,6 +1153,19 @@ impl Engine {
         state.peers.values().any(|peer| lock(peer).rudp.is_some())
     }
 
+    /// 直连是否已证实：该房客的 rudp 收到过对端合法帧（或活 TCP 桥）。
+    pub fn p2p_peer_confirmed(&self, from: &str) -> bool {
+        let state = self.st();
+        if !state.h_tcp_links.is_empty() {
+            return true;
+        }
+        let Some(peer) = state.peers.get(from) else {
+            return false;
+        };
+        let rudp = lock(peer).rudp.clone();
+        rudp.is_some_and(|rc| rc.peer_confirmed())
+    }
+
     /// 直连/中继是否已有链路（两台机器判据）。
     fn joiner_bridge_running(&self) -> bool {
         let state = self.st();
@@ -2079,6 +2092,19 @@ impl Engine {
     async fn guest_ice_restart_inner(&self) {
         if self.turn_active() {
             self.teardown_turn(true);
+        }
+        // 载体已死但 p2p_done 仍置位（假直连）：先拆才能开新周期
+        let stale_direct = {
+            let state = self.st();
+            state.punch.p2p_done
+                && state
+                    .punch
+                    .rudp
+                    .as_ref()
+                    .is_some_and(|rc| !rc.is_connected())
+        };
+        if stale_direct {
+            self.guest_teardown_p2p();
         }
         let attempt = {
             let mut state = self.st();
@@ -5253,7 +5279,7 @@ impl Engine {
     }
 
     /// 导演一拍（门序即语义：G1 自取消 → G2 在途 → G3 时长 → G5 证据 → G6 轮次）。
-    async fn auto_relay_tick_once(
+    pub(crate) async fn auto_relay_tick_once(
         &self,
         director: &Arc<crate::relay::auto::AutoRelayDirector>,
     ) -> bool {
@@ -5274,6 +5300,7 @@ impl Engine {
             pkts_sent,
             udp_blocked,
             gate_open,
+            direct_pending,
         ) = {
             let state = self.st();
             let punch_ms = if state.guest.punch_ui_start_ms > 0 {
@@ -5312,10 +5339,22 @@ impl Engine {
                 }
             };
             let pkts_sent = u64::from(state.punch_sent.load(SeqCst));
+            let turn_live = self.turn_active();
+            let direct_confirmed = state
+                .punch
+                .rudp
+                .as_ref()
+                .is_some_and(|rc| rc.peer_confirmed());
+            // 打洞判胜未证实：不动作，等对端首帧再定输赢
+            let direct_pending = state.punch.p2p_done
+                && !state.r_done
+                && !turn_live
+                && state.punch.rudp.is_some()
+                && !direct_confirmed;
             (
-                state.punch.p2p_done || state.r_done,
+                state.r_done || turn_live || (state.punch.p2p_done && !direct_pending),
                 state.bound,
-                self.turn_active(),
+                turn_live,
                 state.turn_mirror_in_flight(),
                 state.r_in_flight,
                 punch_ms,
@@ -5329,8 +5368,12 @@ impl Engine {
                 pkts_sent,
                 state.guest.udp_blocked,
                 gate_open,
+                direct_pending,
             )
         };
+        if direct_pending {
+            return true;
+        }
         let (v2_same_unreach, v2_peer_punching, v2_sweep_ms) = {
             let st = self.st();
             (
@@ -6205,6 +6248,10 @@ impl crate::protocol::turn_flow::TurnHost for TurnBridge {
 
     fn p2p_peer_connected(&self) -> bool {
         self.engine.p2p_peer_connected()
+    }
+
+    fn p2p_peer_confirmed(&self, from: &str) -> bool {
+        self.engine.p2p_peer_confirmed(from)
     }
 
     fn start_host_lazy_bridge(&self, transport: Arc<RudpConn>, host_port: i32) {

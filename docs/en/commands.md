@@ -221,7 +221,7 @@ No parameters. Returns the settings view:
   "theme":"light",
   "language":"auto",
   "languages":["zh_cn","en_us","..."],
-  "version":"1.0.4",
+  "version":"1.0.5",
   "clientTag":"",
   "relayEnabled":true,
   "autoUPnP":true,

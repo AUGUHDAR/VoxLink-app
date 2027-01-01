@@ -652,3 +652,181 @@ body {
 }
 #mods-refresh { margin-left: auto; }
 .room-head { row-gap: 8px; }
+
+/* ============================================================
+ * 手机端观感重排（2027-01-01）
+ * 只调版式/间距/层级，不改主题色，不删控件、不改功能。
+ * 修正旧覆盖层里 .app-main / .lobby-toolbar 两个不存在的选择器，
+ * 并收紧首屏：页头按钮回到标题右侧、筛选卡压矮、房卡降噪、通知抬到底栏上方。
+ * ============================================================ */
+.main {
+  order: 1;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 14px 18px;
+}
+
+/* ---- 页头：标题在左、刷新按钮在右上，不再独占一行 ---- */
+.page-head {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.page-head > div { flex: 1 1 auto; min-width: 0; }
+.page-head > .btn,
+.page-head > button {
+  flex: none;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+  margin-top: 2px;
+}
+/* 房间页标题区内容多，保持上下排布 */
+.page-head.room-head { flex-direction: column; align-items: stretch; gap: 8px; }
+.page-actions { width: auto; justify-content: flex-end; }
+.page-title { font-size: 21px; line-height: 1.3; }
+.page-desc { font-size: 13px; line-height: 1.5; margin-top: 2px; }
+
+/* ---- 大厅筛选卡：搜索一行；分类/版本/来源同属于范围筛选一行；加载器分段一行 ---- */
+.toolbar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 11px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+}
+.toolbar > .search-box { grid-column: 1 / -1; grid-row: 1; min-width: 0; }
+.toolbar > .toolbar-row-2 { grid-column: 1 / 3; grid-row: 2; min-width: 0; gap: 8px; }
+.toolbar > #lobby-source { grid-column: 3; grid-row: 2; min-width: 0; }
+.toolbar > .chip-group { grid-column: 1 / -1; grid-row: 3; min-width: 0; }
+.search-box { height: 42px; min-height: 42px; padding: 0 10px; border-radius: 10px; }
+.search-box input { height: 40px; min-height: 40px; font-size: 15px; }
+.toolbar-row-2 > .select,
+.toolbar-row-2 > #lobby-version { height: 42px; min-height: 42px; padding: 0 9px; border-radius: 10px; font-size: 14px; }
+.chip-group { padding: 3px; gap: 2px; border-radius: 10px; }
+.chip-group .chip { min-height: 36px; font-size: 13px; border-radius: 8px; }
+.chip-indicator { top: 3px; bottom: 3px; border-radius: 8px; background: var(--bg); }
+.toolbar > select#lobby-source { width: 100%; height: 42px; min-height: 42px; padding: 0 9px; border-radius: 10px; font-size: 14px; }
+
+/* ---- 底栏补回文字标签（桌面窄窗规则把 .nav-label 藏了） ---- */
+.sidebar .nav-label { display: inline; font-size: 11.5px; line-height: 1.2; letter-spacing: 0; }
+.sidebar .nav-item { position: relative; padding: 5px 1px; gap: 2px; }
+.sidebar .nav-item .nav-ico { width: 19px; height: 19px; }
+
+/* ---- 表单/链接卡片收紧 ---- */
+.page .card { padding: 14px; border-radius: 14px; }
+.page .card + .card { margin-top: 12px; }
+.page .card-head { margin-bottom: 10px; }
+.page .field { margin-bottom: 12px; gap: 6px; }
+.page .field-row { gap: 10px; }
+.page .field-label { font-size: 13.5px; }
+.page .field-sub { font-size: 12.5px; line-height: 1.45; }
+.page .form-hint { font-size: 12.5px; line-height: 1.5; }
+.page .form-card > .field:last-of-type { margin-bottom: 12px; }
+#set-save { width: 100%; min-height: 44px; }
+.switch-field { padding: 2px 0; }
+.link-card { gap: 6px; }
+.link-desc { font-size: 13.5px; }
+
+/* MC 实例管理卡：手机上名称/路径优先整行，编辑/删除换到下一行靠右 */
+.msi-card { padding: 10px 12px; }
+.msi-card-head { flex-wrap: wrap; row-gap: 6px; gap: 8px 10px; }
+.msi-card-id { flex: 1 1 120px; }
+.msi-card-name { font-size: 14.5px; }
+.msi-card-path { font-size: 11.5px; }
+.msi-card-acts { flex: 1 1 100%; justify-content: flex-end; gap: 8px; }
+.msi-card-acts .btn { min-height: 38px; padding: 6px 14px; }
+
+/* 分页数字按钮补足触控宽度 */
+.pager-nums .pager-num { min-width: 36px; }
+
+/* ---- 房间卡：降噪、压矮，首屏能露出两张卡 ---- */
+.room-grid, .lobby-grid { gap: 12px; }
+.page .card.room-card {
+  padding: 12px 13px;
+  gap: 8px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+.room-card-top { align-items: center; gap: 8px; }
+.room-name { font-size: 15.5px; font-weight: 700; line-height: 1.35; }
+.room-card .code-chip {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text-muted);
+}
+.room-card .code-chip .ico { width: 11px; height: 11px; opacity: 0.65; }
+.room-tags { gap: 5px; }
+.room-tags .pill { padding: 2px 8px; font-size: 11.5px; border-radius: 6px; }
+.room-card-bottom { padding-top: 0; margin-top: 0; border-top: 0; gap: 8px; }
+.room-players-mini { font-size: 13.5px; }
+.room-region { font-size: 12.5px; }
+.room-card-bottom .btn { min-height: 38px; height: 38px; padding: 0 16px; font-size: 14px; border-radius: 9px; }
+
+/* ---- 底栏当前页短指示条 ---- */
+.sidebar .nav-item.active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 20px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--accent);
+}
+
+/* ---- 工单回复通知：抬到底栏上方，不再盖住底部导航 ---- */
+.ticket-notice {
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + 8px);
+  width: auto;
+  max-width: none;
+  padding: 10px 12px 12px;
+  border-radius: 14px;
+}
+.ticket-notice-title { font-size: 14.5px; }
+.ticket-notice-sub { font-size: 13px; }
+.ticket-notice-actions { margin-top: 10px; gap: 8px; }
+.ticket-notice-actions .btn { min-height: 36px; padding: 6px 14px; font-size: 13.5px; }
+
+/* ---- 横屏：修正死选择器后的紧凑版式 ---- */
+@media (orientation: landscape) and (min-aspect-ratio: 1/1) {
+  .main { padding: 10px 14px; }
+  .page-head { flex-direction: row; align-items: center; }
+  .page-head.room-head { flex-direction: row; align-items: center; flex-wrap: wrap; }
+  .sidebar .nav-item.active::before { display: none; }
+  .toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+  }
+  .toolbar > .search-box { grid-column: 1; grid-row: 1; min-width: 0; }
+  .toolbar > #lobby-source { grid-column: 2; grid-row: 1; width: 100%; min-width: 0; height: 42px; }
+  .toolbar > .toolbar-row-2 { grid-column: 1; grid-row: 2; min-width: 0; }
+  .toolbar > .chip-group { grid-column: 2; grid-row: 2; min-width: 0; }
+  .search-box input { height: 40px; min-height: 40px; }
+  .toolbar-row-2 > .select,
+  .toolbar-row-2 > #lobby-version { height: 42px; min-height: 42px; }
+  .room-grid, .lobby-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .page .card.room-card { padding: 10px 12px; gap: 6px; }
+  .room-card .code-chip { height: 36px; min-height: 36px; font-size: 12px; }
+  .room-card-bottom .btn { min-height: 36px; height: 36px; padding: 0 14px; font-size: 13px; }
+  .ticket-notice { left: auto; right: 12px; bottom: 12px; width: 320px; max-width: calc(100vw - 24px); }
+}

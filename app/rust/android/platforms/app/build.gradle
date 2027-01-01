@@ -21,7 +21,7 @@ android {
         minSdk 26
         targetSdk 34
         versionCode 3
-        versionName '1.0.4'
+        versionName '1.0.5'
         // 默认只带 arm64 控体积；本地模拟器测试用 -PvoxlinkAbi=x86_64 出测试包
         def wantedAbis = (project.hasProperty('voxlinkAbi')
             ? project.property('voxlinkAbi') : 'arm64-v8a').split(',').collect { it.trim() }

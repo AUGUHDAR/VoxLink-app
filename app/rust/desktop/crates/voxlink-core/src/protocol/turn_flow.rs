@@ -248,6 +248,10 @@ pub trait TurnHost: Send + Sync {
     fn p2p_peer_connected(&self) -> bool {
         false
     }
+    /// 直连是否已证实（收到过对端 RUDP 帧）；未证实不得拦 TURN。
+    fn p2p_peer_confirmed(&self, _from: &str) -> bool {
+        self.p2p_peer_connected()
+    }
     fn start_host_lazy_bridge(&self, _transport: Arc<RudpConn>, _host_port: i32) {}
     fn start_guest_bridge(
         &self,
@@ -1107,8 +1111,8 @@ impl TurnOrchestrator {
             self.host_on_std_turn_alloc(from, data);
             return;
         }
-        if self.host.p2p_peer_connected() && !self.turn_active() {
-            self.host.net_log("info", "直连已建立，忽略 turn_alloc");
+        if self.host.p2p_peer_confirmed(from) && !self.turn_active() {
+            self.host.net_log("info", "直连已证实，忽略 turn_alloc");
             self.send_turn_nack(from, "direct_won");
             return;
         }
@@ -1237,9 +1241,9 @@ impl TurnOrchestrator {
 
     /// host 处理标准 turn_alloc
     pub fn host_on_std_turn_alloc(&self, from: &str, data: &Value) {
-        if self.host.p2p_peer_connected() && !self.turn_active() {
+        if self.host.p2p_peer_confirmed(from) && !self.turn_active() {
             self.host
-                .net_log("info", "直连已建立，忽略 stdTurn turn_alloc");
+                .net_log("info", "直连已证实，忽略 stdTurn turn_alloc");
             self.send_turn_nack(from, "direct_won");
             return;
         }

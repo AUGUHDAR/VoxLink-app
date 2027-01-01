@@ -7,7 +7,7 @@ Release files are named `VoxLink-CLI-<os>-<arch>` (`.exe` on Windows, with a zip
 Before first use, run `--version` or `describe --json` and confirm that `protocolVersion` (currently `7`) is present and supported. `describe --json` is the source of truth for available commands and parameters.
 
 ```
-VoxLink-CLI-windows-amd64-v1.0.4.exe --version
+VoxLink-CLI-windows-amd64-v1.0.5.exe --version
 ```
 
 ## Host a room
@@ -15,7 +15,7 @@ VoxLink-CLI-windows-amd64-v1.0.4.exe --version
 Start the Minecraft server or open the world to LAN and note the listening TCP port. Pass that port to `--port`. It must accept connections on `127.0.0.1` and be between `1024` and `65535`.
 
 ```
-VoxLink-CLI-windows-amd64-v1.0.4.exe room create ^
+VoxLink-CLI-windows-amd64-v1.0.5.exe room create ^
   --name "My Server" --port 25565 ^
   --client-tag MyClient ^
   --events ndjson --timeout 0
@@ -48,7 +48,7 @@ Connection progress is reported through `conn:state` events:
 ## Join a room
 
 ```
-VoxLink-CLI-windows-amd64-v1.0.4.exe room join --code ABC234 --events ndjson --timeout 0
+VoxLink-CLI-windows-amd64-v1.0.5.exe room join --code ABC234 --events ndjson --timeout 0
 ```
 
 `--modsync` defaults to `gate`. When required mods are missing or incompatible, the command returns `ok:true` with `joined:false`:
@@ -101,9 +101,9 @@ The process then emits `session:state` (`state:"in_room"`) followed by `conn:sta
 These commands can run in separate processes while a session process is active:
 
 ```
-VoxLink-CLI-windows-amd64-v1.0.4.exe lobby list --page 1 --size 20 --json '{"source":"voxlink"}'
-VoxLink-CLI-windows-amd64-v1.0.4.exe settings get
-VoxLink-CLI-windows-amd64-v1.0.4.exe ticket list
+VoxLink-CLI-windows-amd64-v1.0.5.exe lobby list --page 1 --size 20 --json '{"source":"voxlink"}'
+VoxLink-CLI-windows-amd64-v1.0.5.exe settings get
+VoxLink-CLI-windows-amd64-v1.0.5.exe ticket list
 ```
 
 `--events ndjson` applies to every command: with it, the process stays alive after printing the result envelope until SIGINT or `--timeout`.

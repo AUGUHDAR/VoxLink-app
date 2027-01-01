@@ -2,7 +2,7 @@
 # 本地产物脚本：Rust CLI 三平台 + Tauri 桌面 Windows。
 # Linux/macOS 桌面走 CI（需要各平台原生工具链），见 .github/workflows/release.yml。
 #
-#   bash scripts/build-all.sh [版本号]      # 例：bash scripts/build-all.sh 1.0.4
+#   bash scripts/build-all.sh [版本号]      # 例：bash scripts/build-all.sh 1.0.5
 # 产物落在 dist/，命名与 CI 一致：VoxLink-{UI|CLI}-{os}-{arch}[-vX.Y.Z][.exe]
 set -euo pipefail
 cd "$(dirname "$0")/.."

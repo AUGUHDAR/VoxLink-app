@@ -26,7 +26,7 @@ VoxLink-CLI-<os>-<arch> <命令> [选项]
 
 ```json
 {
-  "version": "1.0.4",
+  "version": "1.0.5",
   "protocolVersion": 7,
   "capabilities": ["relay","ice_restart","continuous_retry","punchAuthV1","overlayAuthV1","stdTurnV1","relayMuxV1"],
   "build": "cli",
@@ -43,7 +43,7 @@ VoxLink-CLI-<os>-<arch> <命令> [选项]
 {
   "ok": true,
   "data": {
-    "version": "1.0.4",
+    "version": "1.0.5",
     "protocolVersion": 7,
     "capabilities": ["..."],
     "build": "cli",
